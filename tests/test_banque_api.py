@@ -345,3 +345,21 @@ def test_change_kind_of_api_only_account(env):
                        headers=H).status_code == 409
     assert client.post(f"/api/tabs/banque/accounts/{second['id']}/kind", json={"kind": "wallet"},
                        headers=H).status_code == 409
+
+
+def test_rename_api_only_account(env):
+    """Certaines banques donnent le nom du titulaire comme nom de compte : le libellé se corrige dans l'onglet."""
+    client, conn, fake = env
+    _connect_both(client, fake)
+    second = [a for a in _accounts(client) if a["api_only"]][0]
+    url = f"/api/tabs/banque/accounts/{second['id']}/label"
+    assert client.post(url, json={"label": "  Trade Republic espèces  "}, headers=H).status_code == 200
+    assert conn.execute("SELECT label FROM accounts WHERE number = ?", (IBAN_BQ,)).fetchone()[0] == \
+        "Trade Republic espèces"
+    assert [a for a in _accounts(client) if a["id"] == second["id"]][0]["account_label"] == "Trade Republic espèces"
+    assert client.post(url, json={"label": "   "}, headers=H).status_code == 409
+    assert client.post(url, json={"label": "x" * 81}, headers=H).status_code == 409
+    pdf_account = [a for a in _accounts(client) if not a["api_only"]][0]          # libellé donné par les relevés
+    assert client.post(f"/api/tabs/banque/accounts/{pdf_account['id']}/label", json={"label": "Autre"},
+                       headers=H).status_code == 409
+    assert client.post("/api/tabs/banque/accounts/999/label", json={"label": "Autre"}, headers=H).status_code == 404

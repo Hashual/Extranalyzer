@@ -1,7 +1,7 @@
 // Onglet « Connexions » (id banque) : connexions Enable Banking (une par banque), comptes bancaires (rattachement, type, contrôle
 // de solde), ajout d'une banque choisie dans la liste d'Enable Banking, synchros ; portefeuilles Solana et
 // tickets de caisse Gmail (modules voisins).
-import { confirmDialog, el, emptyNote, formatDate, money, section } from "../ui.js";
+import { confirmDialog, el, emptyNote, formatDate, money, promptDialog, section } from "../ui.js";
 import { gmailSection } from "./banque-gmail.js";
 import { walletsSection } from "./banque-wallets.js";
 import { krakenSection } from "./banque-kraken.js";
@@ -193,6 +193,14 @@ function attachCell(a, data, ctx) {
     ? el("span", { text: `${a.account_label} ••${a.account_tail}` })
     : el("span", { className: "status conflict", text: "à rattacher" });
   const nodes = [current];
+  // Compte « API seulement » : son libellé vient de la banque (parfois le nom du titulaire), il se corrige ici.
+  if (a.account_id && a.api_only) {
+    nodes.push(action("Renommer", async () => {
+      const value = await promptDialog("Nouveau nom du compte :", { value: a.account_label || "" });
+      if (value === null || !value.trim()) return false;
+      await ctx.api.post(`/tabs/banque/accounts/${a.id}/label`, { label: value.trim() });
+    }, ctx, { className: "link" }));
+  }
   if (!a.locked) {
     const select = el("select", { attrs: { "aria-label": "Rattacher à" } },
       el("option", { value: "", text: a.account_id ? "Changer…" : "Choisir…" }),

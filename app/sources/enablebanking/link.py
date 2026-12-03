@@ -248,6 +248,7 @@ def _auto_attach(conn: sqlite3.Connection, external_id: int) -> None:
 
 SAVINGS_NAME_RE = re.compile(r"livret|[eé]pargne|\b(?:ldds?|lep|pel|cel)\b", re.IGNORECASE)
 API_KINDS = ("checking", "savings")
+LABEL_MAX = 80
 
 
 def account_kind(cash_account_type: str | None, name: str | None) -> str:
@@ -287,6 +288,21 @@ def set_kind(conn: sqlite3.Connection, external_id: int, kind: str) -> None:
     if row[1] != SOURCE:
         raise ValueError("le type d'un compte issu des relevés PDF ne se change pas ici")
     conn.execute("UPDATE accounts SET kind = ? WHERE id = ?", (kind, row[0]))
+
+
+def set_label(conn: sqlite3.Connection, external_id: int, label: str) -> None:
+    """Renomme le compte « API seulement » rattaché à un compte bancaire (certaines banques donnent le nom du
+    titulaire comme nom de compte). Un compte issu des relevés PDF garde le libellé de ses relevés."""
+    label = " ".join(str(label).split())
+    if not label or len(label) > LABEL_MAX:
+        raise ValueError(f"le nom du compte doit compter de 1 à {LABEL_MAX} caractères")
+    row = conn.execute("SELECT a.id, a.source FROM external_accounts e JOIN accounts a ON a.id = e.account_id "
+                       "WHERE e.id = ?", (external_id,)).fetchone()
+    if row is None:
+        raise LookupError(f"compte bancaire {external_id} introuvable ou non rattaché")
+    if row[1] != SOURCE:
+        raise ValueError("le nom d'un compte issu des relevés PDF ne se change pas ici")
+    conn.execute("UPDATE accounts SET label = ? WHERE id = ?", (label, row[0]))
 
 
 def attach(conn: sqlite3.Connection, external_id: int, account_id: int | None, *, ignore: bool = False) -> None:
