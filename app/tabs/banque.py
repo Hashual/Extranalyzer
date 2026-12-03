@@ -14,7 +14,8 @@ from pydantic import BaseModel
 from app.deps import get_conn
 from app.importer.amounts import from_cents
 from app.sources.enablebanking.client import EnableBankingError
-from app.sources.enablebanking.link import StateError, accept_gap, attach, bank_status, link_state, set_kind
+from app.sources.enablebanking.link import (StateError, accept_gap, attach, bank_status, link_state, set_kind,
+                                           set_label)
 from app.sources.enablebanking.runtime import BankRuntime, NotConfigured, SyncBusy
 from app.tabs import banque_gmail, banque_kraken, banque_wallets
 from app.tabs.registry import Tab
@@ -45,6 +46,10 @@ class SyncBody(BaseModel):
 
 class KindBody(BaseModel):
     kind: str
+
+
+class LabelBody(BaseModel):
+    label: str
 
 
 class AttachBody(BaseModel):
@@ -188,6 +193,12 @@ def accept_account_gap(external_id: int, request: Request):
 @router.post("/accounts/{external_id}/kind")
 def set_account_kind(external_id: int, body: KindBody, request: Request):
     _call(lambda: _runtime(request).write(lambda conn: _commit(conn, set_kind, external_id, body.kind)))
+    return {"ok": True}
+
+
+@router.post("/accounts/{external_id}/label")
+def set_account_label(external_id: int, body: LabelBody, request: Request):
+    _call(lambda: _runtime(request).write(lambda conn: _commit(conn, set_label, external_id, body.label)))
     return {"ok": True}
 
 

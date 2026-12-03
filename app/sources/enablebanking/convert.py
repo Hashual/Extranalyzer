@@ -7,6 +7,9 @@ from app.sources.base import FetchedBalance, FetchedTransaction
 
 CURRENCY = "EUR"
 BOOKED_BALANCES = ("CLBD", "ITBD")    # soldes comptables : les soldes « disponibles » incluent les opérations en attente
+# Faute de solde comptable : OTHR, seul solde publié par certaines banques (Trade Republic). Les soldes « disponibles »
+# (ITAV, CLAV, XPCD…) restent écartés.
+FALLBACK_BALANCES = ("OTHR",)
 
 
 def _date(value) -> date | None:
@@ -70,8 +73,8 @@ def convert_transaction(tx: dict) -> FetchedTransaction | None:
 
 
 def pick_balance(balances: list[dict]) -> FetchedBalance | None:
-    """Solde comptable en euros (CLBD, sinon ITBD) avec sa date ; None si aucun."""
-    for kind in BOOKED_BALANCES:
+    """Solde comptable en euros (CLBD, sinon ITBD, sinon OTHR) avec sa date ; None si aucun."""
+    for kind in BOOKED_BALANCES + FALLBACK_BALANCES:
         for b in balances:
             if not isinstance(b, dict) or b.get("balance_type") != kind:
                 continue

@@ -129,3 +129,16 @@ def test_pick_balance_prefers_booked():
     assert pick_balance(balances).amount == Decimal("120.00")
     assert pick_balance(balances[:2]).amount == Decimal("-10.5")
     assert pick_balance(balances[:1]) is None
+
+
+def test_pick_balance_falls_back_to_other_type():
+    """Certaines banques (Trade Republic) ne publient qu'un solde OTHR : il sert faute de solde comptable."""
+    other = {"balance_type": "OTHR", "balance_amount": {"amount": "42.10", "currency": "EUR"},
+             "reference_date": "2025-03-05"}
+    booked_ = {"balance_type": "CLBD", "balance_amount": {"amount": "40.00", "currency": "EUR"},
+               "reference_date": "2025-03-04"}
+    available = {"balance_type": "ITAV", "balance_amount": {"amount": "999", "currency": "EUR"},
+                 "reference_date": "2025-03-05"}
+    assert pick_balance([other]).amount == Decimal("42.10")
+    assert pick_balance([other, booked_]).amount == Decimal("40.00")
+    assert pick_balance([available, other]).amount == Decimal("42.10")
