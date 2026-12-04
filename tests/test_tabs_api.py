@@ -510,7 +510,7 @@ def test_epargne_dashboard_shape(env):
                  " content_hash) VALUES (last_insert_rowid(), 2, '2025-01-31', 123456, 0, 'ok', 'h')")
     conn.commit()
     d = get(client, "/epargne/dashboard", **JAN)
-    assert {"as_of", "total", "savings", "crypto", "places", "allocation", "series"} <= d.keys()
+    assert {"as_of", "total", "savings", "crypto", "market", "places", "allocation", "series"} <= d.keys()
     assert d["as_of"] == "2025-01-31"
     assert d["savings"]["count"] == 2 and d["savings"]["unknown_count"] == 1
     assert d["savings"]["value"] == "1234.56"
@@ -519,6 +519,7 @@ def test_epargne_dashboard_shape(env):
     unknown = next(p for p in d["places"] if p["name"] == "Livret vide fictif")
     assert unknown["value"] is None and unknown["unknown"] is True
     assert d["crypto"]["value"] is None and d["crypto"]["tracked_since"] is None
+    assert d["market"]["value"] is None and d["market"]["tracked_since"] is None
     assert all(isinstance(p["date"], str) for p in d["series"])
 
 
@@ -528,7 +529,8 @@ def test_epargne_dashboard_empty_db(tmp_path):
     assert client.post("/api/login", json={"password": PASSWORD}, headers=H).status_code == 200
     d = get(client, "/epargne/dashboard", **JAN)
     assert d["places"] == [] and d["total"]["value"] is None
-    assert d["series"] and all(p["savings"] is None and p["crypto"] is None for p in d["series"])
+    assert d["series"] and all(p["savings"] is None and p["crypto"] is None and p["market"] is None
+                               for p in d["series"])
 
 
 def test_epargne_dashboard_ignores_accounts_param(env):
@@ -1039,6 +1041,28 @@ def test_epargne_dashboard_crypto_amounts_are_euro_strings(env):
     assert wallet["deposited"] == c["deposited"] and wallet["gap"] == c["gap"]
     assert isinstance(wallet["gap"], str) and "." in wallet["gap"]
     assert d["series"][-1]["crypto"] == "800.00"
+
+
+def test_epargne_exposes_market_block(env):
+    client, conn, _, _ = env
+    conn.execute("INSERT INTO wallets(id, address, label, provider, created_at) "
+                 "VALUES (1, 'traderepublic:pea', 'PEA fictif', 'traderepublic', '2025-01-01')")
+    conn.execute("INSERT INTO wallet_snapshots(id, wallet_id, taken_at, status, total_eur_cents, unpriced_count)"
+                 " VALUES (1, 1, '2025-01-20T10:00:00+00:00', 'ok', 25000, 1)")
+    conn.execute("INSERT INTO wallet_positions(snapshot_id, kind, mint, symbol, name, amount, price_eur, price_source,"
+                 " value_eur_cents) VALUES (1, 'security', 'XF0000000001', 'FICT', 'Titre fictif', '2', '100',"
+                 " 'buy_in', 20000), (1, 'cash', 'EUR', NULL, 'Espèces', '50', '1', 'traderepublic', 5000)")
+    conn.commit()
+    d = get(client, "/epargne/dashboard", **JAN)
+    assert d["market"] == {"value": "250.00", "count": 1, "unread_count": 0, "unpriced_count": 1,
+                           "tracked_since": "2025-01-20"}
+    assert d["crypto"]["value"] is None and d["crypto"]["count"] == 0
+    assert d["total"]["value"] == "250.00"          # livret sans relevé : valeur inconnue
+    place = next(p for p in d["places"] if p["kind"] == "market")
+    assert place["name"] == "PEA fictif" and place["value"] == "250.00"
+    assert d["series"][0]["market"] is None and d["series"][-1]["market"] == "250.00"
+    assert all("market" in p for p in d["series"])
+    assert {"name": "Bourse", "value": "250.00"} in d["allocation"]["by_asset"]
 
 
 def test_epargne_manual_balance_route(env, monkeypatch):
