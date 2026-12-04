@@ -18,12 +18,16 @@ from .client import (BASE_URL, LOGIN_TIMEOUT_S, PREFERRED_VENUE, AuthClient, Htt
 POLL_EVERY_S = 2
 WRAPPER_KEYS = ("default", "tax_wrapper_fr")     # enveloppes des claims : compte principal, PEA
 PEA_WRAPPER = "tax_wrapper_fr"
+CTO_WRAPPER = "default"
 ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 IBAN_RE = re.compile(r"^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$")
 CODE_RE = re.compile(r"^[A-Z0-9_]{3,60}$")
 STATUS_RE = re.compile(r"^[A-Z_]{3,40}$")
 ACCOUNT_NO_RE = re.compile(r"^\d{4,}$")
 RETRY_CODES = ("FORBIDDEN", "TIMEOUT")
+CATEGORY_RE = re.compile(r"^[A-Za-z_]{2,40}$")
+ENUM_RE = re.compile(r"^[A-Z_]{2,40}$")
+VENUE_RE = re.compile(r"^[A-Z0-9]{2,8}$")
 
 
 def _safe_code(code: str) -> str:
@@ -131,24 +135,53 @@ def _account_number(node: object) -> str | None:
     return None
 
 
-def _positions(answer: object) -> list:
-    if isinstance(answer, dict):
-        if isinstance(answer.get("positions"), list):
-            return answer["positions"]
-        return next((v for v in answer.values() if isinstance(v, list)), [])
-    return answer if isinstance(answer, list) else []
+def _categories(answer: object) -> list[dict]:
+    """Catégories `{categoryType, positions: [...]}` d'une réponse `compactPortfolioByType`."""
+    cats = answer.get("categories") if isinstance(answer, dict) else None
+    return [c for c in cats if isinstance(c, dict)] if isinstance(cats, list) else []
+
+
+def _all_positions(answer: object) -> list:
+    found = [p for cat in _categories(answer)
+             for p in (cat.get("positions") if isinstance(cat.get("positions"), list) else [])]
+    if found or _categories(answer):
+        return found
+    if isinstance(answer, dict) and isinstance(answer.get("positions"), list):
+        return answer["positions"]
+    return []
 
 
 def _first_isin(positions: list) -> str | None:
-    for item in positions:
-        if isinstance(item, dict):
-            for key in ("instrumentId", "isin"):
-                if isinstance(item.get(key), str) and ISIN_RE.match(item[key]):
-                    return item[key]
-            for value in item.values():
-                if isinstance(value, str) and ISIN_RE.match(value):
-                    return value
+    if positions and isinstance(positions[0], dict):
+        for key in ("isin", "instrumentId", "id"):
+            value = positions[0].get(key)
+            if isinstance(value, str) and ISIN_RE.match(value):
+                return value
     return None
+
+
+def _label(value: object, pattern: re.Pattern, placeholder: str) -> str:
+    return value if isinstance(value, str) and pattern.match(value) else placeholder
+
+
+def _lifetime(claims: dict) -> str:
+    iat, exp = claims.get("iat"), claims.get("exp")
+    if all(isinstance(v, int) and not isinstance(v, bool) for v in (iat, exp)):
+        return f"{exp - iat} s ({(exp - iat) / 3600:.2f} h)"
+    return "indisponible (iat/exp absents)"
+
+
+def _dicts_with(node: object, key: str) -> list[dict]:
+    found = []
+    if isinstance(node, dict):
+        if key in node or "productType" in node:
+            found.append(node)
+        for child in node.values():
+            found.extend(_dicts_with(child, key))
+    elif isinstance(node, list):
+        for child in node:
+            found.extend(_dicts_with(child, key))
+    return found
 
 
 def _first_exchange(instrument: object) -> str | None:
@@ -233,18 +266,23 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
     say("Cookies reçus (nom et durée, jamais la valeur) :")
     show_cookies()
 
-    accounts = {}      # enveloppe -> numéro de compte-titres (jamais imprimé)
+    accounts, cash_accounts = {}, {}      # enveloppe -> numéro de compte-titres / espèces (jamais imprimés)
 
     def inspect_claims() -> None:
         claims = session.claims()
         say(f"Forme des claims : {describe_shape(claims, depth=5)}")
+        say(f"Durée de la session : {_lifetime(claims)}")
         wrappers = _find_keys(claims, WRAPPER_KEYS)
         say("Enveloppes trouvées dans les claims : " + (", ".join("/".join(path) for path, _ in wrappers) or "aucune"))
         for path, node in wrappers:
-            number = _account_number(node)
-            say(f"  {path[-1]} : numéro de compte-titres {'trouvé' if number else 'introuvable'}")
-            if number and path[-1] not in accounts:
-                accounts[path[-1]] = number
+            sec = _account_number(node.get("sec")) if isinstance(node, dict) and "sec" in node else _account_number(node)
+            cash = _account_number(node.get("cash")) if isinstance(node, dict) else None
+            say(f"  {path[-1]} : compte-titres {'trouvé' if sec else 'introuvable'}, "
+                f"compte espèces {'trouvé' if cash else 'introuvable'}")
+            if sec and path[-1] not in accounts:
+                accounts[path[-1]] = sec
+            if cash and path[-1] not in cash_accounts:
+                cash_accounts[path[-1]] = cash
     run("claims", inspect_claims)
 
     refreshed, error = run("renouvellement", lambda: client.refresh(session))
@@ -252,6 +290,7 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
     if refreshed is not None:
         session = refreshed
         show_cookies()
+        say(f"Durée de la session après renouvellement : {_lifetime(session.claims())}")
 
     def account_call() -> None:
         status, _, raw = recorder("GET", BASE_URL + "/api/v2/auth/account", client._headers(session.cookies, False), None)
@@ -266,31 +305,59 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
     if stream is None:
         return 0
     try:
-        def ask(name: str, payload: dict, timeout: float | None = None) -> tuple[dict | None, str]:
-            answer, error = run(name, lambda: stream.request(payload) if timeout is None else stream.request(payload, timeout))
+        def ask(name: str, payload: dict, depth: int = 3) -> tuple[dict | list | None, str]:
+            answer, error = run(name, lambda: stream.request(payload))
             if answer is not None:
-                say(f"[{name}] {describe_shape(answer)}")
+                say(f"[{name}] {describe_shape(answer, depth)}")
             return answer, error
 
-        ask("accountPairs", {"type": "accountPairs"})
+        pairs, _ = ask("accountPairs", {"type": "accountPairs"}, depth=4)
+        if pairs is not None:
+            for entry in _dicts_with(pairs, "securitiesAccountNumber"):
+                sec = entry.get("securitiesAccountNumber")
+                say("  compte : productType={} accountAccessType={} status={} ; numéro = PEA : {} ; numéro = CTO : {}".format(
+                    _label(entry.get("productType"), ENUM_RE, "<valeur>"),
+                    _label(entry.get("accountAccessType"), ENUM_RE, "<valeur>"),
+                    _label(entry.get("status"), ENUM_RE, "<valeur>"),
+                    isinstance(sec, str) and sec == accounts.get(PEA_WRAPPER),
+                    isinstance(sec, str) and sec == accounts.get(CTO_WRAPPER)))
         isin = None
         for wrapper, number in accounts.items():
-            answer, _ = ask(f"compactPortfolioByType ({wrapper})", {"type": "compactPortfolioByType", "secAccNo": number})
-            if answer is not None:
-                positions = _positions(answer)
-                say(f"  positions ({wrapper}) : {len(positions)}")
+            answer, _ = ask(f"compactPortfolioByType ({wrapper})",
+                            {"type": "compactPortfolioByType", "secAccNo": number}, depth=2)
+            if answer is None:
+                continue
+            categories, positions = _categories(answer), _all_positions(answer)
+            say(f"  catégories ({wrapper}) : {len(categories)} ; types : "
+                + (", ".join(_label(c.get("categoryType"), CATEGORY_RE, "<type>") for c in categories) or "aucun"))
+            say(f"  positions ({wrapper}) : {len(positions)}")
+            if positions:
+                say(f"  forme de la première position ({wrapper}) : {describe_shape(positions[0], depth=4)}")
                 isin = isin or _first_isin(positions)
         if isin is None:
-            say("Aucun ISIN trouvé : abonnements instrument et ticker non essayés.")
+            say("Aucun ISIN exploitable dans la première position : abonnements instrument et ticker non essayés.")
         else:
-            instrument, _ = ask("instrument", {"type": "instrument", "id": isin})
-            ticker, error = ask("ticker (place préférée)", {"type": "ticker", "id": f"{isin}.{PREFERRED_VENUE}"})
+            instrument, _ = ask("instrument", {"type": "instrument", "id": isin}, depth=4)
+            ticker, error = ask("ticker (place préférée)", {"type": "ticker", "id": f"{isin}.{PREFERRED_VENUE}"}, depth=4)
+            if ticker is not None:
+                say(f"  place qui répond : {_label(PREFERRED_VENUE, VENUE_RE, '<place>')}")
             exchange = _first_exchange(instrument) if instrument is not None else None
             if ticker is None and error in RETRY_CODES and exchange and exchange != PREFERRED_VENUE:
-                ask("ticker (première place de l'instrument)", {"type": "ticker", "id": f"{isin}.{exchange}"})
-        ask("availableCash (sans compte)", {"type": "availableCash"})
+                ticker, _ = ask("ticker (première place de l'instrument)",
+                                {"type": "ticker", "id": f"{isin}.{exchange}"}, depth=4)
+                if ticker is not None:
+                    say(f"  place qui répond : {_label(exchange, VENUE_RE, '<place>')}")
+
+        def cash(name: str, payload: dict) -> None:
+            answer, _ = ask(name, payload, depth=4)
+            entries = answer if isinstance(answer, list) else [answer] if isinstance(answer, dict) else []
+            for i, entry in enumerate(entries):
+                number = entry.get("accountNumber") if isinstance(entry, dict) else None
+                say(f"  entrée {i} : compte espèces PEA : {isinstance(number, str) and number == cash_accounts.get(PEA_WRAPPER)}"
+                    f" ; compte espèces CTO : {isinstance(number, str) and number == cash_accounts.get(CTO_WRAPPER)}")
+        cash("availableCash (sans compte)", {"type": "availableCash"})
         if PEA_WRAPPER in accounts:
-            ask("availableCash (PEA)", {"type": "availableCash", "secAccNo": accounts[PEA_WRAPPER]})
+            cash("availableCash (PEA)", {"type": "availableCash", "secAccNo": accounts[PEA_WRAPPER]})
         else:
             say("availableCash (PEA) non essayé : compte du PEA introuvable dans les claims.")
     finally:

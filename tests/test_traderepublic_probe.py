@@ -103,3 +103,53 @@ def test_probe_masks_free_text_error_codes_and_short_numeric_keys():
                 connector=FakeConnector(FakeWs()), out=out, sleep=lambda s: None)
     assert code == 1 and "hunter2" not in out.getvalue() and "<code>" in out.getvalue()
     assert "<id>" in describe_shape({"1234": 1}) and "1234" not in describe_shape({"1234": 1})
+
+
+def test_probe_reads_real_shaped_answers_without_printing_values():
+    pea, cto, pea_cash, cto_cash = "1111222233", "4444555566", "7777888899", "5555666677"
+    jwt = make_jwt({"act": {"acc": {"owner": {"default": {"sec": [cto], "cash": [cto_cash]},
+                                             "tax_wrapper_fr": {"sec": [pea], "cash": [pea_cash]}}}},
+                    "iat": 1000, "exp": 1000 + 7200})
+
+    def handler(text):
+        if not text.startswith("sub "):
+            return []
+        _, sub_id, raw = text.split(" ", 2)
+        payload = json.loads(raw)
+        kind = payload["type"]
+        if kind == "accountPairs":
+            body = {"accounts": [{"productType": "PEA", "accountAccessType": "owner", "status": "ACTIVE",
+                                  "securitiesAccountNumber": pea}]}
+        elif kind == "compactPortfolioByType":
+            body = {"categories": [{"categoryType": "stock", "positions": [
+                {"instrumentId": ISIN, "netSize": AMOUNT, "averageBuyIn": AVG, "nested": {"deep": {"x": 1}}},
+                {"instrumentId": "FR0000888888"}, {"instrumentId": "FR0000777777"}]}]}
+        elif kind == "instrument":
+            body = {"name": "Nom fictif", "exchanges": [{"slug": "XET"}]}
+        elif kind == "ticker":
+            if payload["id"].endswith(".LSX"):
+                return [f'{sub_id} E {{"errors": [{{"errorCode": "FORBIDDEN"}}]}}']
+            body = {"last": {"price": AMOUNT}}
+        elif kind == "availableCash":
+            body = [{"accountNumber": pea_cash, "currencyId": "EUR", "amount": 4321.99}]
+        else:
+            return []
+        return [f"{sub_id} A {json.dumps(body)}"]
+
+    fake = (FakeTR()
+            .on("POST", "/api/v2/auth/web/login", (200, {"processId": PROCESS_ID}))
+            .on("GET", "/processes/" + PROCESS_ID, (200, {"status": "COMPLETED"}, [f"tr_session={jwt}"]))
+            .on("GET", "/api/v1/auth/web/session", (200, {}, [f"tr_session={jwt}"])))
+    out = io.StringIO()
+    main([], input_fn=lambda prompt="": PHONE, getpass_fn=lambda prompt="": PIN, http=fake,
+         connector=FakeConnector(FakeWs(["connected"], on_send=handler)), out=out, sleep=lambda s: None)
+    text = out.getvalue()
+    for secret in (jwt, ISIN, "FR0000888888", pea, cto, pea_cash, cto_cash, AMOUNT, AVG, "4321.99", "owner\"", "=owner"):
+        assert secret not in text
+    assert "Durée de la session : 7200 s (2.00 h)" in text and "Durée de la session après renouvellement : 7200 s" in text
+    assert "catégories (tax_wrapper_fr) : 1 ; types : stock" in text and "positions (tax_wrapper_fr) : 3" in text
+    assert "forme de la première position (tax_wrapper_fr) : {instrumentId: str, netSize: str, averageBuyIn: str, " \
+           "nested: {deep: {x: int}}}" in text
+    assert "place qui répond : XET" in text
+    assert "productType=PEA accountAccessType=<valeur> status=ACTIVE ; numéro = PEA : True ; numéro = CTO : False" in text
+    assert text.count("compte espèces PEA : True ; compte espèces CTO : False") == 2
