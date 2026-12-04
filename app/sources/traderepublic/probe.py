@@ -12,7 +12,7 @@ import sys
 import time
 from typing import Callable
 
-from .client import (BASE_URL, LOGIN_TIMEOUT_S, PREFERRED_VENUE, AuthClient, HttpTransport, Session, Stream, TRError,
+from .client import (BASE_URL, LOGIN_TIMEOUT_S, PREFERRED_VENUE, AuthClient, HttpTransport, Session, Stream, SESSION_COOKIE, TRError,
                      WsConnector, urllib_http, websockets_connector)
 
 POLL_EVERY_S = 2
@@ -28,6 +28,10 @@ RETRY_CODES = ("FORBIDDEN", "TIMEOUT")
 CATEGORY_RE = re.compile(r"^[A-Za-z_]{2,40}$")
 ENUM_RE = re.compile(r"^[A-Z_]{2,40}$")
 VENUE_RE = re.compile(r"^[A-Z0-9]{2,8}$")
+PAUSE_RE = re.compile(r"^(\d+(?:\.\d+)?)([smh])$")
+DEFAULT_PAUSES = (600.0, 3600.0, 10800.0, 28800.0)     # 10 min, 1 h, 3 h, 8 h
+OVERSHOOT_S = 300                                      # écart toléré entre pause prévue et pause réelle
+
 
 
 def _safe_code(code: str) -> str:
@@ -196,9 +200,50 @@ def _first_exchange(instrument: object) -> str | None:
     return None
 
 
+def _parse_pauses(text: str) -> tuple[float, ...]:
+    """« 10m,1h,3h » -> secondes ; ValueError si une valeur est invalide."""
+    pauses = []
+    for item in text.split(","):
+        match = PAUSE_RE.match(item.strip())
+        if not match:
+            raise ValueError("durée invalide")
+        pauses.append(float(match.group(1)) * {"s": 1, "m": 60, "h": 3600}[match.group(2)])
+    return tuple(pauses)
+
+
+def _parse_args(argv: list[str]) -> tuple[bool, tuple[float, ...]]:
+    duration, pauses, i = False, DEFAULT_PAUSES, 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--duree":
+            duration = True
+        elif arg == "--pauses" or arg.startswith("--pauses="):
+            if arg == "--pauses":
+                i += 1
+                if i >= len(argv):
+                    raise ValueError("--pauses attend une liste, par exemple 10m,1h,3h,8h")
+                value = argv[i]
+            else:
+                value = arg.partition("=")[2]
+            try:
+                pauses = _parse_pauses(value)
+            except ValueError:
+                raise ValueError("--pauses : durées attendues sous la forme 10m,1h,3h,8h (unités s, m ou h)") from None
+        else:
+            raise ValueError(f"argument inconnu : {arg[:30]}")
+        i += 1
+    return duration, pauses
+
+
+def _fmt_duration(seconds: float) -> str:
+    total = int(round(seconds))
+    return f"{total // 3600} h {total % 3600 // 60:02d} min {total % 60:02d} s"
+
+
 def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = input,
          getpass_fn: Callable[[str], str] = getpass.getpass, http: HttpTransport = urllib_http,
-         connector: WsConnector = websockets_connector, out=sys.stdout, sleep: Callable[[float], None] = time.sleep) -> int:
+         connector: WsConnector = websockets_connector, out=sys.stdout, sleep: Callable[[float], None] = time.sleep,
+         now: Callable[[], float] = time.time) -> int:
     def say(text: str = "") -> None:
         print(text, file=out, flush=True)
 
@@ -217,6 +262,11 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
         for name, duration in recorder.cookies.items():
             say(f"  cookie {name} : {duration}")
 
+    try:
+        measure, pauses = _parse_args(list(argv or []))
+    except ValueError as exc:
+        say(f"Erreur : {exc}")
+        return 2
     say("Cette sonde n'imprime aucune donnée personnelle (ni téléphone, PIN, cookie, numéro de compte, ISIN ou montant) : "
         "seulement la structure des réponses. Sa sortie peut être collée telle quelle.")
     phone = input_fn("Numéro de téléphone Trade Republic (format international) : ").strip()
@@ -224,6 +274,47 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
 
     recorder = _Recorder(http)
     client = AuthClient(recorder)
+    current: list[Session] = []      # dernière session valide (mesure de durée)
+
+    def measure_lifetime() -> int:
+        say("Mesure de la durée du renouvellement : gardez le PC éveillé et cette fenêtre ouverte "
+            f"(environ {_fmt_duration(sum(pauses))} au total). Ctrl+C pour arrêter et obtenir le résumé.")
+        longest_ok = first_failed = None      # durées réelles
+        try:
+            for index, plan in enumerate(pauses, 1):
+                start = now()
+                say(f"[{time.strftime('%H:%M:%S', time.localtime(start))}] pause {index}/{len(pauses)} : "
+                    f"{_fmt_duration(plan)} prévue, sans autre appel")
+                sleep(plan)
+                real = now() - start
+                say(f"[{time.strftime('%H:%M:%S', time.localtime(now()))}] pause réelle : {_fmt_duration(real)}")
+                if real > plan + OVERSHOOT_S:
+                    say("ATTENTION : la pause réelle dépasse la pause prévue de plus de 5 min "
+                        "(le PC s'est peut-être mis en veille : mesure faussée).")
+                before = current[0]
+                refreshed, error = run("renouvellement", lambda: client.refresh(before))
+                if refreshed is None:
+                    say(f"renouvellement après {_fmt_duration(real)} : échec ({error})")
+                    first_failed = real
+                    break
+                current[0] = refreshed
+                longest_ok = real if longest_ok is None else max(longest_ok, real)
+                say(f"renouvellement après {_fmt_duration(real)} : ok ; durée de la session : {_lifetime(refreshed.claims())}")
+                say(f"  tr_refresh modifié : {before.cookies.get('tr_refresh') != refreshed.cookies.get('tr_refresh')} ;"
+                    f" tr_session modifié : {before.cookies.get(SESSION_COOKIE) != refreshed.cookies.get(SESSION_COOKIE)}")
+
+                def check() -> bool:
+                    with Stream.open(connector, refreshed) as stream:
+                        stream.request({"type": "accountPairs"})
+                    return True
+                ok, _ = run("accountPairs", check)
+                say("  session renouvelée utilisable : " + ("ok" if ok else "non (voir l'erreur ci-dessus)"))
+        except KeyboardInterrupt:
+            say("Interrompu par l'utilisateur.")
+        say("Résumé : plus longue pause suivie d'un renouvellement réussi : "
+            + (_fmt_duration(longest_ok) if longest_ok is not None else "aucune")
+            + " ; première pause en échec : " + (_fmt_duration(first_failed) if first_failed is not None else "aucune") + ".")
+        return 0
     try:
         process_id = client.start_login(phone, pin)
     except TRError as exc:
@@ -263,6 +354,9 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
             waited += POLL_EVERY_S
 
     say("Connexion confirmée.")
+    current.append(session)
+    if measure:
+        return measure_lifetime()
     say("Cookies reçus (nom et durée, jamais la valeur) :")
     show_cookies()
 

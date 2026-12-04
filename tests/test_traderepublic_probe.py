@@ -153,3 +153,61 @@ def test_probe_reads_real_shaped_answers_without_printing_values():
     assert "place qui répond : XET" in text
     assert "productType=PEA accountAccessType=<valeur> status=ACTIVE ; numéro = PEA : True ; numéro = CTO : False" in text
     assert text.count("compte espèces PEA : True ; compte espèces CTO : False") == 2
+
+
+class _Clock:
+    def __init__(self, extra=None):
+        self.t, self.extra, self.sleeps = 1_700_000_000.0, extra or {}, []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.t += seconds + self.extra.get(len(self.sleeps), 0)
+
+
+def _duration_run(argv, refreshes, extra=None):
+    cookie = lambda n: [f"tr_session={JWT}{n}; Path=/", f"tr_refresh=secretrefresh{n}; Path=/"]
+    fake = (FakeTR()
+            .on("POST", "/api/v2/auth/web/login", (200, {"processId": PROCESS_ID}))
+            .on("GET", "/processes/" + PROCESS_ID, (200, {"status": "COMPLETED"}, cookie(0)))
+            .on("GET", "/api/v1/auth/web/session", *[(200, {}, cookie(i + 1)) if ok else (401, {}) for i, ok in enumerate(refreshes)]))
+    ws = FakeWs(on_send=lambda t: ["connected"] if t.startswith("connect") else
+                [f'{t.split(" ")[1]} A {{"accounts": []}}'] if t.startswith("sub ") else [])
+    clock, out = _Clock(extra), io.StringIO()
+    code = main(argv, input_fn=lambda prompt="": PHONE, getpass_fn=lambda prompt="": PIN, http=fake,
+                connector=FakeConnector(ws), out=out, sleep=clock.sleep, now=clock.now)
+    return code, out.getvalue(), clock
+
+
+def test_duration_mode_all_gaps_ok():
+    code, text, clock = _duration_run(["--duree", "--pauses", "10s,1m,2h"], [True, True, True])
+    assert code == 0 and clock.sleeps[-3:] == [10, 60, 7200]
+    assert text.count("renouvellement après") == 3 and ": échec" not in text
+    assert "tr_refresh modifié : True ; tr_session modifié : True" in text
+    assert "session renouvelée utilisable : ok" in text and "Forme des claims" not in text
+    assert "plus longue pause suivie d'un renouvellement réussi : 2 h 00 min 00 s ; première pause en échec : aucune" in text
+    for secret in (PHONE, PIN, JWT, "secretrefresh"):
+        assert secret not in text
+
+
+def test_duration_mode_stops_at_first_failure_and_summarizes():
+    code, text, clock = _duration_run(["--duree", "--pauses=10s,1m,2h,8h"], [True, True, False])
+    assert code == 0 and clock.sleeps[-3:] == [10, 60, 7200]
+    assert "renouvellement après 2 h 00 min 00 s : échec" in text and "HTTP=401" in text
+    assert "plus longue pause suivie d'un renouvellement réussi : 0 h 01 min 00 s ; première pause en échec : 2 h 00 min 00 s" in text
+    assert "pause 4/4" not in text
+
+
+def test_duration_mode_warns_when_pc_slept():
+    code, text, _ = _duration_run(["--duree", "--pauses", "10s,1m"], [True, True], extra={1: 3600})
+    assert text.count("le PC s'est peut-être mis en veille") == 1
+
+
+def test_duration_mode_rejects_invalid_pauses():
+    for bad in (["--duree", "--pauses", "10x"], ["--duree", "--pauses"], ["--duree", "--pauses", "5m,"], ["--bidon"]):
+        out = io.StringIO()
+        code = main(bad, input_fn=lambda prompt="": PHONE, getpass_fn=lambda prompt="": PIN, http=FakeTR(),
+                    connector=FakeConnector(FakeWs()), out=out, sleep=lambda s: None, now=lambda: 0.0)
+        assert code == 2 and "Erreur" in out.getvalue() and PHONE not in out.getvalue()
