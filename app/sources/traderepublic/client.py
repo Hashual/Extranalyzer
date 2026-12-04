@@ -271,8 +271,8 @@ class Stream:
         except TimeoutError:
             raise TRError(0, "TIMEOUT", "Trade Republic ne répond pas") from None
 
-    def request(self, payload: dict, timeout: float = WAIT_CAP_S) -> dict:
-        """Abonne, renvoie la première réponse (`<n> A <json>`) puis se désabonne. Les autres identifiants et les
+    def request(self, payload: dict, timeout: float = WAIT_CAP_S) -> dict | list:
+        """Abonne, renvoie la première réponse (`<n> A <json>`, objet ou tableau JSON) puis se désabonne. Les autres identifiants et les
         deltas (`D`) sont ignorés ; une trame `E` lève TRError sans en reprendre le contenu."""
         sub_id, self._next = self._next, self._next + 1
         self._ws.send(f"sub {sub_id} {json.dumps(payload)}")
@@ -290,8 +290,11 @@ class Stream:
                 if kind == "E":
                     raise TRError(0, _error_code(_json(body.encode("utf-8"))) or "ERROR", "erreur renvoyée par Trade Republic")
                 if kind == "A":
-                    data = _json(body.encode("utf-8"))
-                    if not data and body.strip() != "{}":
+                    try:
+                        data = json.loads(body)
+                    except ValueError:
+                        data = None
+                    if not isinstance(data, (dict, list)):
                         raise TRError(0, "INVALID_JSON", "réponse inattendue de Trade Republic")
                     return data
         finally:

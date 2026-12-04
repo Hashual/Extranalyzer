@@ -94,3 +94,12 @@ def test_probe_stops_when_login_is_rejected():
     code = main([], input_fn=lambda prompt="": PHONE, getpass_fn=lambda prompt="": PIN, http=fake,
                 connector=FakeConnector(FakeWs()), out=out, sleep=lambda s: None)
     assert code == 1 and "BAD_CREDENTIALS" in out.getvalue() and PIN not in out.getvalue()
+
+
+def test_probe_masks_free_text_error_codes_and_short_numeric_keys():
+    fake = FakeTR().on("POST", "/api/v2/auth/web/login", (401, {"error": "mot de passe hunter2 refusé"}))
+    out = io.StringIO()
+    code = main([], input_fn=lambda prompt="": PHONE, getpass_fn=lambda prompt="": PIN, http=fake,
+                connector=FakeConnector(FakeWs()), out=out, sleep=lambda s: None)
+    assert code == 1 and "hunter2" not in out.getvalue() and "<code>" in out.getvalue()
+    assert "<id>" in describe_shape({"1234": 1}) and "1234" not in describe_shape({"1234": 1})

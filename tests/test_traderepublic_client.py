@@ -167,3 +167,12 @@ def test_adapter_connection_errors_give_network_code():
         with pytest.raises(TRError) as err:
             stream.request({"type": "x"}, timeout=1)
         assert err.value.code == "NETWORK"
+
+
+def test_stream_request_accepts_list_answers_and_rejects_scalars():
+    ws = FakeWs(["connected"], on_send=lambda t: ['1 A [{"amount": 1}]'] if t.startswith("sub 1 ") else ['2 A 42'])
+    with Stream.open(FakeConnector(ws), Session({})) as stream:
+        assert stream.request({"type": "availableCash"}) == [{"amount": 1}]
+        with pytest.raises(TRError) as error:
+            stream.request({"type": "x"})
+    assert error.value.code == "INVALID_JSON"

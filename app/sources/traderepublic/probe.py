@@ -20,13 +20,19 @@ WRAPPER_KEYS = ("default", "tax_wrapper_fr")     # enveloppes des claims : compt
 PEA_WRAPPER = "tax_wrapper_fr"
 ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 IBAN_RE = re.compile(r"^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$")
+CODE_RE = re.compile(r"^[A-Z0-9_]{3,60}$")
 STATUS_RE = re.compile(r"^[A-Z_]{3,40}$")
 ACCOUNT_NO_RE = re.compile(r"^\d{4,}$")
 RETRY_CODES = ("FORBIDDEN", "TIMEOUT")
 
 
+def _safe_code(code: str) -> str:
+    """Code d'erreur Trade Republic, imprimé seulement s'il a la forme d'un code (jamais un texte libre)."""
+    return code if CODE_RE.match(code or "") else ("<code>" if code else "-")
+
+
 def _is_identifier_key(key: str) -> bool:
-    return sum(c.isdigit() for c in key) >= 6 or bool(ISIN_RE.match(key) or IBAN_RE.match(key))
+    return sum(c.isdigit() for c in key) >= 4 or bool(ISIN_RE.match(key) or IBAN_RE.match(key))
 
 
 def _key(key: object) -> str:
@@ -168,8 +174,8 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
         try:
             return action(), ""
         except TRError as exc:
-            say(f"[{name}] échec : {type(exc).__name__} code={exc.code or '-'} HTTP={exc.status}")
-            return None, exc.code or "ERROR"
+            say(f"[{name}] échec : {type(exc).__name__} code={_safe_code(exc.code)} HTTP={exc.status}")
+            return None, _safe_code(exc.code) if exc.code else "ERROR"
         except Exception as exc:    # noqa: BLE001 - la sonde continue quoi qu'il arrive
             say(f"[{name}] échec : {type(exc).__name__}")
             return None, type(exc).__name__
@@ -188,7 +194,7 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
     try:
         process_id = client.start_login(phone, pin)
     except TRError as exc:
-        say(f"Connexion refusée : {type(exc).__name__} code={exc.code or '-'} HTTP={exc.status}")
+        say(f"Connexion refusée : {type(exc).__name__} code={_safe_code(exc.code)} HTTP={exc.status}")
         return 1
     say("Confirmez la connexion dans l'application Trade Republic sur votre téléphone…")
 
@@ -198,7 +204,7 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
         try:
             status, session = client.poll(process_id)
         except TRError as exc:
-            say(f"Interrogation du processus : {type(exc).__name__} code={exc.code or '-'} HTTP={exc.status}")
+            say(f"Interrogation du processus : {type(exc).__name__} code={_safe_code(exc.code)} HTTP={exc.status}")
             return 1
         for token in recorder.process_statuses[seen:]:
             say(f"  statut brut reçu : {token}")
@@ -213,7 +219,7 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
             try:
                 client.send_code(process_id, code)
             except TRError as exc:
-                say(f"Code refusé : {type(exc).__name__} code={exc.code or '-'} HTTP={exc.status}")
+                say(f"Code refusé : {type(exc).__name__} code={_safe_code(exc.code)} HTTP={exc.status}")
                 return 1
             code_sent = True
         if session is None:
@@ -227,16 +233,19 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
     say("Cookies reçus (nom et durée, jamais la valeur) :")
     show_cookies()
 
-    claims = session.claims()
-    say(f"Forme des claims : {describe_shape(claims, depth=5)}")
-    wrappers = _find_keys(claims, WRAPPER_KEYS)
-    say("Enveloppes trouvées dans les claims : " + (", ".join("/".join(path) for path, _ in wrappers) or "aucune"))
     accounts = {}      # enveloppe -> numéro de compte-titres (jamais imprimé)
-    for path, node in wrappers:
-        number = _account_number(node)
-        say(f"  {path[-1]} : numéro de compte-titres {'trouvé' if number else 'introuvable'}")
-        if number and path[-1] not in accounts:
-            accounts[path[-1]] = number
+
+    def inspect_claims() -> None:
+        claims = session.claims()
+        say(f"Forme des claims : {describe_shape(claims, depth=5)}")
+        wrappers = _find_keys(claims, WRAPPER_KEYS)
+        say("Enveloppes trouvées dans les claims : " + (", ".join("/".join(path) for path, _ in wrappers) or "aucune"))
+        for path, node in wrappers:
+            number = _account_number(node)
+            say(f"  {path[-1]} : numéro de compte-titres {'trouvé' if number else 'introuvable'}")
+            if number and path[-1] not in accounts:
+                accounts[path[-1]] = number
+    run("claims", inspect_claims)
 
     refreshed, error = run("renouvellement", lambda: client.refresh(session))
     say(f"Renouvellement immédiat : {'ok' if refreshed is not None else 'échec (' + error + ')'}")
