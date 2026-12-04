@@ -1,0 +1,294 @@
+"""Sonde en lecture seule de l'API Trade Republic, à lancer à la main : `python -m app.sources.traderepublic.probe`.
+
+Elle demande le téléphone et le PIN, attend la confirmation sur le téléphone, puis interroge quelques abonnements et
+n'imprime que la FORME des réponses (noms de clés, types, longueurs de listes) : jamais une valeur. La sortie peut donc
+être collée telle quelle. Seules exceptions : codes HTTP, codes d'erreur Trade Republic, statuts de processus de
+connexion en majuscules, noms et durées des cookies (jamais leur valeur).
+"""
+import getpass
+import json
+import re
+import sys
+import time
+from typing import Callable
+
+from .client import (BASE_URL, LOGIN_TIMEOUT_S, PREFERRED_VENUE, AuthClient, HttpTransport, Session, Stream, TRError,
+                     WsConnector, urllib_http, websockets_connector)
+
+POLL_EVERY_S = 2
+WRAPPER_KEYS = ("default", "tax_wrapper_fr")     # enveloppes des claims : compte principal, PEA
+PEA_WRAPPER = "tax_wrapper_fr"
+ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
+IBAN_RE = re.compile(r"^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$")
+STATUS_RE = re.compile(r"^[A-Z_]{3,40}$")
+ACCOUNT_NO_RE = re.compile(r"^\d{4,}$")
+RETRY_CODES = ("FORBIDDEN", "TIMEOUT")
+
+
+def _is_identifier_key(key: str) -> bool:
+    return sum(c.isdigit() for c in key) >= 6 or bool(ISIN_RE.match(key) or IBAN_RE.match(key))
+
+
+def _key(key: object) -> str:
+    text = str(key)
+    return "<id>" if _is_identifier_key(text) else text
+
+
+def describe_shape(value: object, depth: int = 3) -> str:
+    """Structure seulement : types, noms de clés (masqués s'ils ressemblent à un identifiant), tailles. Jamais une valeur."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        return "int"
+    if isinstance(value, float):
+        return "float"
+    if isinstance(value, str):
+        return "str"
+    if isinstance(value, dict):
+        if depth <= 0:
+            return f"dict[{len(value)}]"
+        return "{" + ", ".join(f"{_key(k)}: {describe_shape(v, depth - 1)}" for k, v in value.items()) + "}"
+    if isinstance(value, (list, tuple)):
+        if depth <= 0 or not value:
+            return f"list[{len(value)}]"
+        return f"list[{len(value)}] of {describe_shape(value[0], depth - 1)}"
+    return type(value).__name__
+
+
+class _Recorder:
+    """Enveloppe le transport HTTP : retient nom et durée des cookies reçus, et les statuts bruts de connexion."""
+
+    def __init__(self, http: HttpTransport):
+        self._http = http
+        self.cookies: dict[str, str] = {}
+        self.process_statuses: list[str] = []
+
+    def __call__(self, method, url, headers, body):
+        status, response_headers, raw = self._http(method, url, headers, body)
+        for name, value in response_headers:
+            if name.lower() == "set-cookie":
+                self._record_cookie(value)
+        if method == "GET" and "/login/processes/" in url and 200 <= status < 300:
+            try:
+                token = json.loads(raw).get("status")
+            except (ValueError, AttributeError):
+                token = None
+            if isinstance(token, str) and STATUS_RE.match(token):
+                self.process_statuses.append(token)
+        return status, response_headers, raw
+
+    def _record_cookie(self, header: str) -> None:
+        pair, *attributes = header.split(";")
+        name = pair.partition("=")[0].strip()
+        if not name:
+            return
+        found = []
+        for attribute in attributes:
+            attr, _, val = attribute.strip().partition("=")
+            if attr.lower() in ("max-age", "expires") and len(val) <= 40:
+                found.append(f"{'Max-Age' if attr.lower() == 'max-age' else 'Expires'}={val.strip()}")
+        self.cookies[_key(name)] = ", ".join(found) or "cookie de session (aucune durée)"
+
+
+def _find_keys(node: object, wanted: tuple[str, ...], path: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], object]]:
+    """Chemins (clés masquées) et sous-arbres des clés recherchées, n'importe où dans l'arbre."""
+    found = []
+    if isinstance(node, dict):
+        for key, child in node.items():
+            here = path + (_key(key),)
+            if key in wanted:
+                found.append((here, child))
+            found.extend(_find_keys(child, wanted, here))
+    elif isinstance(node, list):
+        for child in node:
+            found.extend(_find_keys(child, wanted, path))
+    return found
+
+
+def _account_number(node: object) -> str | None:
+    """Premier numéro (chaîne de chiffres) trouvé sous un nœud, en valeur d'abord puis en clé. Jamais imprimé."""
+    if isinstance(node, str):
+        return node if ACCOUNT_NO_RE.match(node) else None
+    if isinstance(node, dict):
+        for child in node.values():
+            found = _account_number(child)
+            if found:
+                return found
+        return next((k for k in node if isinstance(k, str) and ACCOUNT_NO_RE.match(k)), None)
+    if isinstance(node, list):
+        for child in node:
+            found = _account_number(child)
+            if found:
+                return found
+    return None
+
+
+def _positions(answer: object) -> list:
+    if isinstance(answer, dict):
+        if isinstance(answer.get("positions"), list):
+            return answer["positions"]
+        return next((v for v in answer.values() if isinstance(v, list)), [])
+    return answer if isinstance(answer, list) else []
+
+
+def _first_isin(positions: list) -> str | None:
+    for item in positions:
+        if isinstance(item, dict):
+            for key in ("instrumentId", "isin"):
+                if isinstance(item.get(key), str) and ISIN_RE.match(item[key]):
+                    return item[key]
+            for value in item.values():
+                if isinstance(value, str) and ISIN_RE.match(value):
+                    return value
+    return None
+
+
+def _first_exchange(instrument: object) -> str | None:
+    for _, node in _find_keys(instrument, ("exchangeIds", "exchanges")):
+        for item in node if isinstance(node, list) else []:
+            if isinstance(item, str) and item:
+                return item
+            if isinstance(item, dict):
+                for key in ("exchangeId", "slug", "id", "name"):
+                    if isinstance(item.get(key), str) and item[key]:
+                        return item[key]
+    return None
+
+
+def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = input,
+         getpass_fn: Callable[[str], str] = getpass.getpass, http: HttpTransport = urllib_http,
+         connector: WsConnector = websockets_connector, out=sys.stdout, sleep: Callable[[float], None] = time.sleep) -> int:
+    def say(text: str = "") -> None:
+        print(text, file=out, flush=True)
+
+    def run(name: str, action: Callable[[], object]) -> tuple[object | None, str]:
+        """Essai isolé : (résultat, « » si réussi, sinon le code d'erreur). Ne dit que le type et le code, jamais le contenu."""
+        try:
+            return action(), ""
+        except TRError as exc:
+            say(f"[{name}] échec : {type(exc).__name__} code={exc.code or '-'} HTTP={exc.status}")
+            return None, exc.code or "ERROR"
+        except Exception as exc:    # noqa: BLE001 - la sonde continue quoi qu'il arrive
+            say(f"[{name}] échec : {type(exc).__name__}")
+            return None, type(exc).__name__
+
+    def show_cookies() -> None:
+        for name, duration in recorder.cookies.items():
+            say(f"  cookie {name} : {duration}")
+
+    say("Cette sonde n'imprime aucune donnée personnelle (ni téléphone, PIN, cookie, numéro de compte, ISIN ou montant) : "
+        "seulement la structure des réponses. Sa sortie peut être collée telle quelle.")
+    phone = input_fn("Numéro de téléphone Trade Republic (format international) : ").strip()
+    pin = getpass_fn("PIN Trade Republic : ").strip()
+
+    recorder = _Recorder(http)
+    client = AuthClient(recorder)
+    try:
+        process_id = client.start_login(phone, pin)
+    except TRError as exc:
+        say(f"Connexion refusée : {type(exc).__name__} code={exc.code or '-'} HTTP={exc.status}")
+        return 1
+    say("Confirmez la connexion dans l'application Trade Republic sur votre téléphone…")
+
+    session: Session | None = None
+    last, seen, waited, code_sent = "", 0, 0, False
+    while session is None:
+        try:
+            status, session = client.poll(process_id)
+        except TRError as exc:
+            say(f"Interrogation du processus : {type(exc).__name__} code={exc.code or '-'} HTTP={exc.status}")
+            return 1
+        for token in recorder.process_statuses[seen:]:
+            say(f"  statut brut reçu : {token}")
+        seen = len(recorder.process_statuses)
+        if status != last:
+            say(f"Statut de connexion : {status}")
+            last = status
+        if status == "failed":
+            return 1
+        if status == "authenticator_required" and not code_sent:
+            code = input_fn("Code de l'application d'authentification : ").strip()
+            try:
+                client.send_code(process_id, code)
+            except TRError as exc:
+                say(f"Code refusé : {type(exc).__name__} code={exc.code or '-'} HTTP={exc.status}")
+                return 1
+            code_sent = True
+        if session is None:
+            if waited >= LOGIN_TIMEOUT_S:
+                say(f"Aucune confirmation au bout de {LOGIN_TIMEOUT_S} s.")
+                return 1
+            sleep(POLL_EVERY_S)
+            waited += POLL_EVERY_S
+
+    say("Connexion confirmée.")
+    say("Cookies reçus (nom et durée, jamais la valeur) :")
+    show_cookies()
+
+    claims = session.claims()
+    say(f"Forme des claims : {describe_shape(claims, depth=5)}")
+    wrappers = _find_keys(claims, WRAPPER_KEYS)
+    say("Enveloppes trouvées dans les claims : " + (", ".join("/".join(path) for path, _ in wrappers) or "aucune"))
+    accounts = {}      # enveloppe -> numéro de compte-titres (jamais imprimé)
+    for path, node in wrappers:
+        number = _account_number(node)
+        say(f"  {path[-1]} : numéro de compte-titres {'trouvé' if number else 'introuvable'}")
+        if number and path[-1] not in accounts:
+            accounts[path[-1]] = number
+
+    refreshed, error = run("renouvellement", lambda: client.refresh(session))
+    say(f"Renouvellement immédiat : {'ok' if refreshed is not None else 'échec (' + error + ')'}")
+    if refreshed is not None:
+        session = refreshed
+        show_cookies()
+
+    def account_call() -> None:
+        status, _, raw = recorder("GET", BASE_URL + "/api/v2/auth/account", client._headers(session.cookies, False), None)
+        try:
+            shape = describe_shape(json.loads(raw))
+        except ValueError:
+            shape = "corps non JSON"
+        say(f"[GET /api/v2/auth/account] HTTP {status} : {shape}")
+    run("GET /api/v2/auth/account", account_call)
+
+    stream, _ = run("ouverture du flux", lambda: Stream.open(connector, session))
+    if stream is None:
+        return 0
+    try:
+        def ask(name: str, payload: dict, timeout: float | None = None) -> tuple[dict | None, str]:
+            answer, error = run(name, lambda: stream.request(payload) if timeout is None else stream.request(payload, timeout))
+            if answer is not None:
+                say(f"[{name}] {describe_shape(answer)}")
+            return answer, error
+
+        ask("accountPairs", {"type": "accountPairs"})
+        isin = None
+        for wrapper, number in accounts.items():
+            answer, _ = ask(f"compactPortfolioByType ({wrapper})", {"type": "compactPortfolioByType", "secAccNo": number})
+            if answer is not None:
+                positions = _positions(answer)
+                say(f"  positions ({wrapper}) : {len(positions)}")
+                isin = isin or _first_isin(positions)
+        if isin is None:
+            say("Aucun ISIN trouvé : abonnements instrument et ticker non essayés.")
+        else:
+            instrument, _ = ask("instrument", {"type": "instrument", "id": isin})
+            ticker, error = ask("ticker (place préférée)", {"type": "ticker", "id": f"{isin}.{PREFERRED_VENUE}"})
+            exchange = _first_exchange(instrument) if instrument is not None else None
+            if ticker is None and error in RETRY_CODES and exchange and exchange != PREFERRED_VENUE:
+                ask("ticker (première place de l'instrument)", {"type": "ticker", "id": f"{isin}.{exchange}"})
+        ask("availableCash (sans compte)", {"type": "availableCash"})
+        if PEA_WRAPPER in accounts:
+            ask("availableCash (PEA)", {"type": "availableCash", "secAccNo": accounts[PEA_WRAPPER]})
+        else:
+            say("availableCash (PEA) non essayé : compte du PEA introuvable dans les claims.")
+    finally:
+        stream.close()
+    say("Fin de la sonde.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
