@@ -211,3 +211,16 @@ def test_duration_mode_rejects_invalid_pauses():
         code = main(bad, input_fn=lambda prompt="": PHONE, getpass_fn=lambda prompt="": PIN, http=FakeTR(),
                     connector=FakeConnector(FakeWs()), out=out, sleep=lambda s: None, now=lambda: 0.0)
         assert code == 2 and "Erreur" in out.getvalue() and PHONE not in out.getvalue()
+
+
+def test_main_reads_sys_argv_when_argv_is_none(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["probe", "--duree", "--pauses", "1s"])
+    fake = (FakeTR()
+            .on("POST", "/api/v2/auth/web/login", (200, {"processId": PROCESS_ID}))
+            .on("GET", "/processes/" + PROCESS_ID, (200, {"status": "COMPLETED"}, [f"tr_session={JWT}"]))
+            .on("GET", "/api/v1/auth/web/session", (200, {}, [f"tr_session={JWT}"])))
+    clock, out = _Clock(), io.StringIO()
+    code = main(input_fn=lambda prompt="": PHONE, getpass_fn=lambda prompt="": PIN, http=fake,
+                connector=FakeConnector(FakeWs(on_send=lambda t: ["connected"] if t.startswith("connect") else [])),
+                out=out, sleep=clock.sleep, now=clock.now)
+    assert code == 0 and "Mesure de la durée" in out.getvalue() and "Forme des claims" not in out.getvalue()

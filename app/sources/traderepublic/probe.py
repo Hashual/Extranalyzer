@@ -263,7 +263,7 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
             say(f"  cookie {name} : {duration}")
 
     try:
-        measure, pauses = _parse_args(list(argv or []))
+        measure, pauses = _parse_args(list(sys.argv[1:] if argv is None else argv))
     except ValueError as exc:
         say(f"Erreur : {exc}")
         return 2
