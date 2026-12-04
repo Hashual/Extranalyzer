@@ -1,6 +1,6 @@
 # Extranalyzer — valeur et positions Trade Republic (PEA et compte-titres) (design)
 
-Date : 2026-12-04 · Statut : **en attente de validation par l'utilisateur**
+Date : 2026-12-04 · Statut : **validé par l'utilisateur** (2026-12-04)
 
 ## 1. Intention
 
