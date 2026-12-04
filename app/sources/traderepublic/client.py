@@ -222,6 +222,8 @@ class _WebsocketsConnection:
         from websockets.exceptions import WebSocketException
         try:
             message = self._ws.recv(timeout=timeout)
+        except TimeoutError:    # sous-classe d'OSError : à laisser remonter pour que Stream en fasse un TIMEOUT
+            raise
         except (WebSocketException, OSError):
             raise TRError(0, "NETWORK", "Trade Republic injoignable") from None
         return message if isinstance(message, str) else message.decode("utf-8", "replace")

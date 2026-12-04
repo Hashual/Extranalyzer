@@ -125,3 +125,45 @@ def test_urllib_http_maps_network_errors(monkeypatch):
     with pytest.raises(TRError) as err:
         urllib_http("GET", "https://exemple.invalid/", {}, None)
     assert (err.value.status, err.value.code) == (0, "NETWORK")
+
+
+class _RawWs:
+    """Connexion brute de `websockets.sync` factice : `recv` lève l'exception donnée."""
+
+    def __init__(self, exc: Exception | None = None, frames: list[str] | None = None):
+        self.exc, self.frames = exc, list(frames or [])
+
+    def send(self, text):
+        pass
+
+    def recv(self, timeout=None):
+        if self.frames:
+            return self.frames.pop(0)
+        raise self.exc
+
+    def close(self):
+        pass
+
+
+def _adapter_stream(raw) -> Stream:
+    from app.sources.traderepublic.client import _WebsocketsConnection
+    return Stream.open(lambda url, headers: _WebsocketsConnection(raw), Session({}))
+
+
+def test_adapter_timeout_gives_timeout_code_for_connected_and_for_request():
+    with pytest.raises(TRError) as err:
+        _adapter_stream(_RawWs(TimeoutError()))
+    assert err.value.code == "TIMEOUT"
+    stream = _adapter_stream(_RawWs(TimeoutError(), ["connected"]))
+    with pytest.raises(TRError) as err:
+        stream.request({"type": "x"}, timeout=0.05)
+    assert err.value.code == "TIMEOUT"
+
+
+def test_adapter_connection_errors_give_network_code():
+    from websockets.exceptions import ConnectionClosedError
+    for exc in (OSError("coupée"), ConnectionClosedError(None, None)):
+        stream = _adapter_stream(_RawWs(exc, ["connected"]))
+        with pytest.raises(TRError) as err:
+            stream.request({"type": "x"}, timeout=1)
+        assert err.value.code == "NETWORK"
