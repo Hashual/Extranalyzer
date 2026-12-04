@@ -320,18 +320,25 @@ DROP TABLE wallet_positions;
 ALTER TABLE wallet_positions_new RENAME TO wallet_positions;
 CREATE INDEX idx_wallet_positions_snapshot ON wallet_positions(snapshot_id);
 PRAGMA user_version = 14;
-COMMIT;
 """
 
 
 def _migrate_13_to_14(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys=OFF")     # sans effet dans une transaction : donc avant le script
     try:
-        conn.executescript(_MIGRATE_13_TO_14)
-        orphelines = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 0:
+            raise RuntimeError("migration 13 -> 14 : impossible de désactiver les clés étrangères")
+        conn.executescript(_MIGRATE_13_TO_14)   # transaction laissée ouverte, validée après contrôle
+        orphelines = 0
+        for table in ("wallets", "wallet_snapshots", "wallet_positions"):
+            orphelines += len(conn.execute(f"PRAGMA foreign_key_check({table})").fetchall())
         if orphelines:
-            raise RuntimeError(f"migration 13 -> 14 : {len(orphelines)} référence(s) orpheline(s)")
+            conn.rollback()
+            raise RuntimeError(f"migration 13 -> 14 : {orphelines} référence(s) orpheline(s) dans les portefeuilles")
+        conn.commit()
     finally:
+        if conn.in_transaction:
+            conn.rollback()
         conn.execute("PRAGMA foreign_keys=ON")
 
 

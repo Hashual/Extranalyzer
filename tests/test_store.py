@@ -154,6 +154,46 @@ def test_migrate_13_to_14_keeps_wallets_snapshots_and_positions(tmp_path):
     c.close()
 
 
+def _v13_db(tmp_path, name):
+    from importlib import resources
+    schema = resources.files("app.store").joinpath("schema.sql").read_text(encoding="utf-8")
+    path = tmp_path / name
+    raw = sqlite3.connect(path)
+    raw.executescript(_as_v13(schema))
+    return raw, path
+
+
+def test_migrate_13_to_14_ignores_orphan_in_unrelated_table(tmp_path):
+    raw, path = _v13_db(tmp_path, "o.db")
+    raw.execute("INSERT INTO budget_targets VALUES (999, '2025-01', 100, 'x')")
+    raw.commit()
+    raw.close()
+    c = connect(path)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 14
+    c.close()
+
+
+def test_migrate_13_to_14_refuses_orphan_position_and_rolls_back(tmp_path):
+    raw, path = _v13_db(tmp_path, "p.db")
+    raw.execute("INSERT INTO wallets(id, address, label, created_at) VALUES (1, 'a', 'A', 'x')")
+    raw.execute("INSERT INTO wallet_positions(id, snapshot_id, kind, amount) VALUES (4, 99, 'sol', '1')")
+    raw.commit()
+    raw.close()
+    with pytest.raises(RuntimeError, match="orpheline"):
+        connect(path)
+    raw = sqlite3.connect(path)
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 13
+    assert raw.execute("SELECT COUNT(*) FROM wallets").fetchone()[0] == 1
+    assert raw.execute("SELECT id FROM wallet_positions").fetchall() == [(4,)]
+    raw.execute("DELETE FROM wallet_positions")
+    raw.commit()
+    raw.close()
+    c = connect(path)       # la base réparée migre, clés étrangères rétablies
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    c.close()
+
+
 def test_fresh_schema_accepts_traderepublic(conn):
     conn.execute("INSERT INTO wallets(address, label, created_at, provider) VALUES ('traderepublic:cto', 'CTO', 'x', 'traderepublic')")
     wid = conn.execute("SELECT id FROM wallets").fetchone()[0]
