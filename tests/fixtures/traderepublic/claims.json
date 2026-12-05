@@ -1,0 +1,25 @@
+{
+  "act": {
+    "id": "act-fictif-0001",
+    "rel": "OWNER",
+    "acc": {
+      "owner": {
+        "default": {"sec": ["0000000011"], "cash": ["0000000012"]},
+        "tax_wrapper_fr": {"sec": ["0000000021"], "cash": ["0000000022"]}
+      }
+    },
+    "identity": "identite-fictive-0001",
+    "cid": "cid-fictif-0001",
+    "at": "at-fictif",
+    "grant": {"scope": "fictif"}
+  },
+  "jurisdiction": "FR",
+  "sessionId": "session-fictive-0001",
+  "type": "access",
+  "subj": {"id": "subj-fictif-0001", "cid": "cid-fictif-0001", "at": "at-fictif"},
+  "featuresEnabled": [{"feature": "fonction-fictive"}],
+  "status": "ACTIVE",
+  "iat": 1700000000,
+  "exp": 1700000300,
+  "sub": "utilisateur-fictif-0001"
+}
