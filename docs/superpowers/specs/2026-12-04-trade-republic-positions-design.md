@@ -97,9 +97,10 @@ traité comme de la crypto** dans l'onglet Épargne (voir § 5.5) : il faut sép
   avec `mint` = ISIN, `symbol` = nom court, `name` = nom du titre, `amount` = quantité, `price_eur`,
   `price_source = 'traderepublic'`. Élargir l'énumération à `'security'` reste possible si l'affichage l'exige
   (choix laissé au constructeur, voir § 6).
-- Espèces du PEA : une position `'token'` dont `mint` vaut `EUR` (ou un marqueur équivalent) et `name` vaut
-  « Espèces », incluse dans la valeur du PEA. Les espèces du compte principal **ne sont pas** reprises dans le CTO :
-  elles sont déjà suivies par Enable Banking.
+- Espèces : **aucune position d'espèces** (constaté sur le compte réel, § 5.4). `availableCash` renvoie toujours
+  le compte espèces principal, même restreint au compte-titres du PEA : les espèces du PEA ne sont pas lisibles
+  par ce moyen. Les espèces du compte principal ne sont pas reprises dans le CTO : elles sont déjà suivies par
+  Enable Banking. Le genre `'cash'` reste accepté par le schéma pour un usage futur.
 - Catégorie d'épargne : Kraken crée une catégorie à son nom pour comparer valeur et sommes versées. Pour Trade
   Republic, l'argent versé arrive sur le compte espèces, pas directement dans le PEA ou le CTO : ne pas créer de
   catégorie (`savings_category_id` NULL, donc « versé » et « écart » inconnus).
@@ -120,8 +121,15 @@ le reste.
 4. Les cookies obtenus (session et rafraîchissement) sont enregistrés dans `/data/traderepublic.session` (mode 600,
    écriture atomique, comme `kraken.key`), avec le numéro de téléphone pour proposer une reconnexion où seul le PIN
    est demandé. Ce fichier n'est jamais renvoyé à l'interface ni journalisé.
-5. Avant chaque actualisation, la session est renouvelée (`/api/v1/auth/web/session` ou équivalent v2). Si le
+5. Avant chaque actualisation, la session est renouvelée (`GET /api/v1/auth/web/session`). Si le
    renouvellement est refusé, l'état passe à « reconnexion nécessaire » ; les cartes gardent leur dernier relevé.
+
+Confirmé sur le compte réel (sondes du 2026-12-04, aucune valeur réelle ici) : statuts du processus `PENDING` puis
+`CONFIRMED` ; pas d'authentificateur demandé sur ce compte ; cookies `JSESSIONID`, `tr_session`, `tr_refresh`,
+`tr_claims`, `tr_external_id`, `tr_subject` (cookies de session, sans durée) et `tr_device` (un an) ; le jeton
+d'accès dure **300 s** (`exp - iat`), aussi après renouvellement ; le renouvellement fonctionne encore après des
+pauses sans aucun appel de 10 min, 1 h, 3 h et 8 h (mesure de l'utilisateur, environ 12 h au total).
+`GET /api/v2/auth/account` renvoie beaucoup de données personnelles : ne pas l'utiliser.
 
 Côté HTTP, l'attente de confirmation ne doit pas bloquer une requête plus de quelques secondes : la route de
 démarrage renvoie l'état « en attente de confirmation » et l'interface interroge une route d'état (ou la route
@@ -133,14 +141,16 @@ attend au plus le délai du proxy). Choix laissé au constructeur, dans le respe
 
 Sur le WebSocket (`connect 31 {...}`, puis `sub <id> <json>`, réponses `A`/`D`/`C`/`E`) :
 
-1. **Comptes** : déterminer le numéro de compte-titres de chaque enveloppe. Picsou lit les claims du jeton de
-   session (`act.acc.owner` : `default` → CTO, `tax_wrapper_fr` → PEA) ; pytr passe par
-   `GET /api/v2/auth/account` ou l'abonnement `accountPairs`. Retenir ce qui marche sur le compte réel.
-2. **Positions** : `compactPortfolioByType` par numéro de compte-titres (ISIN, `netSize`, `averageBuyIn`,
-   `instrumentType`/`categoryType`).
-3. **Cours** : `instrument` par ISIN pour connaître ses places de cotation, puis `ticker` `ISIN.<place>` (LSX de
-   préférence, sinon la première place proposée ; une place refusée répond `FORBIDDEN`). Valeur = cours × quantité.
-4. **Espèces du PEA** : abonnement de solde disponible restreint au compte du PEA (`availableCash` ou équivalent).
+1. **Comptes** : claims du jeton (cookie `tr_claims`), `act.acc.owner.<enveloppe>.sec[0]` : `default` → CTO,
+   `tax_wrapper_fr` → PEA (confirmé, et cohérent avec `accountPairs` : `productType` `DEFAULT` et `TAX_WRAPPER`).
+   Aucun appel réseau supplémentaire.
+2. **Positions** : `compactPortfolioByType` `{secAccNo}` → `{categories: [{categoryType, positions: [...]}]}` ;
+   chaque position `{isin, name, netSize, averageBuyIn, virtualSize, status, instrumentType, imageId, …}`, nombres
+   en **chaînes**. Le nom vient de la position.
+3. **Cours** : `ticker` `ISIN.LSX` d'abord (`{bid, ask, last, pre, open: {time, price (chaîne), size}}`, prix
+   retenu : `last.price`) ; seulement si LSX est refusée ou muette, `instrument` par ISIN puis `ticker` sur la
+   première place de `exchangeIds`. Valeur = cours × quantité.
+4. **Espèces** : non lues (voir § 5.2).
 5. Chaque attente est bornée (30 s). Une position sans cours est valorisée au **prix moyen d'achat** et marquée
    comme telle (`price_source`), plutôt que retirée du total ; le relevé compte ces positions dans
    `unpriced_count` si l'affichage le permet sans les exclure (sinon, choix du constructeur, à signaler).
@@ -171,6 +181,9 @@ portefeuille compte comme crypto : `dashboard()` (tuile, versé/écart, `unread_
 - une section « Bourse » avec les cartes PEA et CTO, dont le détail des positions est un tableau propre aux titres
   (nom, ISIN, quantité, cours, valeur, mention « valorisé au prix d'achat » le cas échéant), sans les actions
   propres aux jetons Solana (« Masquer ») ;
+- un petit bouton « Actualiser » dans l'en-tête de la section Bourse (demande de l'utilisateur), qui lance la même
+  actualisation que celui de l'onglet Connexions, puis recharge l'onglet ; si Trade Republic n'est pas relié ou
+  que la session a expiré, il affiche le message correspondant et renvoie vers l'onglet Connexions ;
 - exclure les positions boursières du camembert et des groupes crypto. Les cryptos détenues chez Trade Republic
   restent dans la carte CTO et dans le total Bourse, pas dans la répartition crypto.
 - Le total d'épargne global, s'il additionne livrets et crypto, additionne aussi la Bourse.
@@ -206,10 +219,12 @@ testée sur le compte réel que s'il l'exige.
 
 ### 5.9 Fréquence et durée de session
 
-Actualisation au rythme de la synchro planifiée (`SYNC_HOURS`, 12 h par défaut, valeur du Pi) et par le bouton
-« Actualiser ». La session est renouvelée juste avant chaque actualisation, **sans** appels supplémentaires pour
-la maintenir en vie (moins de trafic vers une API non officielle). Si la sonde ou l'usage montrent qu'elle expire
-plus vite que 12 h, on en rediscute avec l'utilisateur.
+Actualisation au rythme de la synchro planifiée (`SYNC_HOURS`, 12 h par défaut, valeur du Pi) et par les boutons
+« Actualiser » (Connexions et section Bourse). La session est renouvelée juste avant chaque actualisation, **sans**
+appels supplémentaires pour la maintenir en vie (moins de trafic vers une API non officielle). Décision de
+l'utilisateur après la mesure (§ 5.3) : on garde 12 h. La plus longue pause mesurée sans appel est de 8 h : si un
+renouvellement après 12 h était refusé, l'état « reconnexion nécessaire » le signale et les cartes gardent leur
+dernier relevé.
 
 ## 6. Laissé au constructeur
 

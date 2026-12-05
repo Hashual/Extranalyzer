@@ -19,7 +19,7 @@
 - Constantes susceptibles de changer regroupées en tête de `client.py` : `APP_VERSION`, `PLATFORM`, `USER_AGENT`, `WS_PROTOCOL_VERSION = 31`, `CONNECT_PAYLOAD`, `PREFERRED_VENUE = "LSX"`.
 - Attentes bornées : confirmation de connexion 120 s au total (`LOGIN_TIMEOUT_S`), chaque réponse WebSocket 30 s (`WAIT_CAP_S`). Processus de connexion en attente oublié après 600 s.
 - Adresses stables des portefeuilles : `traderepublic:pea`, `traderepublic:cto` ; libellés par défaut « Trade Republic PEA », « Trade Republic CTO ». Pas de catégorie d'épargne (`savings_category_id` NULL).
-- Les espèces du compte principal ne sont **jamais** ajoutées au CTO (déjà suivies par Enable Banking). Les espèces du PEA sont une position `kind = 'cash'` du PEA.
+- Les espèces du compte principal ne sont **jamais** ajoutées au CTO (déjà suivies par Enable Banking). Les espèces du PEA ne sont pas lues (Task 3 : `availableCash` renvoie toujours le compte espèces principal) : aucune position `cash`.
 - Position sans cours : valorisée au prix moyen d'achat × quantité, `price_source = 'buy_in'`, et comptée dans `unpriced_count` du relevé (affiché « valorisée(s) au prix d'achat »). Cours obtenu : `price_source = 'traderepublic'`.
 - Actualisation au rythme de `settings.sync_hours` (12 h par défaut) et par le bouton ; session renouvelée juste avant chaque actualisation, sans autre appel de maintien.
 - Tests hors ligne uniquement : transports HTTP et WebSocket injectés, données fictives. Dépôt public : aucune donnée réelle ni détail d'infrastructure.
@@ -110,21 +110,23 @@ Personne d'autre que l'utilisateur ne peut faire cette étape.
 **Interfaces:**
 - Consumes: `Stream.request`, `Session.claims` (Task 1) ; `Position`, `WalletReading` de `app.sources.solana.holdings`.
 - Produces:
-  - `WRAPPERS = {"pea": "tax_wrapper_fr", "cto": "default"}` (ou la correspondance confirmée en Task 3).
-  - `securities_accounts(session: Session, stream: Stream) -> dict[str, str]` : `{"pea": secAccNo, "cto": secAccNo}`, seulement les enveloppes présentes.
-  - `read_wrapper(stream: Stream, sec_acc_no: str, *, with_cash: bool) -> WalletReading` : une `Position(kind="security", mint=isin, symbol=nom court, name=nom, amount=quantité, price_eur, price_source, value_eur_cents)` par titre ; si `with_cash`, une `Position(kind="cash", mint="EUR", name="Espèces", amount=solde, price_eur=Decimal(1), price_source="traderepublic", value_eur_cents)`. `total_eur_cents` = somme des valeurs ; `unpriced_count` = positions valorisées au prix d'achat.
-  - `read_all(session: Session, stream: Stream) -> dict[str, WalletReading]` : `read_wrapper(..., with_cash=(kind == "pea"))` pour chaque enveloppe trouvée.
+  - `WRAPPERS = {"pea": "tax_wrapper_fr", "cto": "default"}` (confirmé en Task 3).
+  - `securities_accounts(session: Session) -> dict[str, str]` : `{"pea": secAccNo, "cto": secAccNo}` lus dans `session.claims()["act"]["acc"]["owner"][<enveloppe>]["sec"][0]`, seulement les enveloppes présentes (aucun appel réseau).
+  - `read_wrapper(stream: Stream, sec_acc_no: str) -> WalletReading` : une `Position(kind="security", mint=isin, symbol=nom, name=nom, amount=quantité, price_eur, price_source, value_eur_cents)` par titre, positions lues sous `categories[].positions[]`. Aucune position d'espèces (Task 3 : `availableCash` ne lit pas les espèces du PEA). `total_eur_cents` = somme des valeurs ; `unpriced_count` = positions valorisées au prix d'achat.
+  - `read_all(session: Session, stream: Stream) -> dict[str, WalletReading]` : `read_wrapper` pour chaque enveloppe trouvée.
+
+**Ruling du contrôleur (Task 3) :** les captures fictives de Task 3 Step 3 sont écrites par l'implémenteur de Task 4, avant ses tests, d'après les formes notées dans le journal (`progress.md`, « T3 sonde n°2 »). Pas de `available_cash.json`.
 
 - [ ] **Step 1: Write the failing tests** (captures de `tests/fixtures/traderepublic/`, flux fictif de `tests/faketr.py`):
   - `test_securities_accounts_maps_wrappers` ; `test_only_cto_when_no_pea_wrapper`.
   - `test_read_wrapper_values_positions_with_ticker` : 2 titres, cours connus → valeurs = cours × quantité arrondies au centime, `price_source == "traderepublic"`, `unpriced_count == 0`.
   - `test_missing_ticker_falls_back_to_buy_in` : `ticker` répond `E` (FORBIDDEN) ou rien en 30 s → valeur = `averageBuyIn × netSize`, `price_source == "buy_in"`, `unpriced_count == 1`.
-  - `test_preferred_venue_then_first_available` : LSX présente → `ticker` `ISIN.LSX` ; absente → première place de `instrument`.
-  - `test_pea_includes_cash_cto_never` : `read_all` → le PEA a une position `cash` ; le CTO n'en a aucune et `availableCash` n'est pas demandé pour lui.
+  - `test_preferred_venue_then_first_available` : `ticker` `ISIN.LSX` d'abord, sans `instrument` ; si LSX répond `E` ou rien → `instrument` puis `ticker` sur la première place de `exchangeIds`.
+  - `test_no_cash_position_and_no_available_cash_request` : `read_all` → aucune position `cash`, `availableCash` jamais demandé.
   - `test_malformed_positions_are_skipped` : une position sans `isin`, une avec `netSize` non numérique → ignorées, les autres lues.
   - `test_portfolio_error_frame_fails_the_reading` : `E` sur `compactPortfolioByType` → `TRError`.
 - [ ] **Step 2: Run** `.venv/Scripts/python -m pytest tests/test_traderepublic_holdings.py -q` → FAIL.
-- [ ] **Step 3: Implement** `holdings.py`. Montants en `Decimal` à partir des chaînes ; centimes avec `ROUND_HALF_UP`. Une seule requête `instrument` et une seule `ticker` par ISIN distinct.
+- [ ] **Step 3: Implement** `holdings.py`. Montants en `Decimal` à partir des chaînes (`netSize`, `averageBuyIn`, `last.price`) ; centimes avec `ROUND_HALF_UP`. Au plus une requête `ticker` LSX par ISIN distinct ; `instrument` seulement si LSX échoue.
 - [ ] **Step 4: Run** → PASS.
 - [ ] **Step 5: Commit** `feat(traderepublic): lecture des positions du PEA et du compte-titres`.
 
@@ -190,6 +192,7 @@ Personne d'autre que l'utilisateur ne peut faire cette étape.
 - Create: `app/tabs/banque_traderepublic.py` (monté dans `app/tabs/banque.py` : `router.include_router(banque_traderepublic.router, prefix="/traderepublic")`)
 - Create: `app/web/tabs/banque-traderepublic.js` (`export async function traderepublicSection(ctx)`)
 - Modify: `app/web/tabs/banque.js` (section ajoutée après Kraken, dans les deux branches qui assemblent les sections)
+- Modify: `app/web/tabs/epargne.js` (petit bouton « Actualiser » dans l'en-tête de la section Bourse, demande de l'utilisateur, spec § 5.5)
 - Test: `tests/test_traderepublic_api.py`
 
 **Interfaces:**
@@ -203,7 +206,7 @@ Personne d'autre que l'utilisateur ne peut faire cette étape.
 
 - [ ] **Step 1: Write the failing tests**: parcours complet sur faux transports (login → poll pending → poll linked → GET montre deux portefeuilles) ; `test_pin_never_in_response_or_logs` ; `test_status_exposes_only_phone_tail` (2 derniers chiffres) ; `test_refresh_conflict_and_not_linked` ; `test_logout`.
 - [ ] **Step 2: Run** `.venv/Scripts/python -m pytest tests/test_traderepublic_api.py -q` → FAIL.
-- [ ] **Step 3: Implement** les routes (forme de `banque_kraken.py`) et la section JS : non relié → texte « Lecture seule : valeur et positions du PEA et du compte-titres. API non officielle de Trade Republic, qui peut cesser de fonctionner sans préavis. » + champs téléphone (`type="tel"`) et PIN (`type="password"`, `inputmode="numeric"`, `autocomplete="off"`) ; en attente → « Confirmez la connexion dans l'application Trade Republic… », interrogation de `/login/poll` toutes les 2 s tant que l'état est `pending` et que la section est affichée ; `authenticator_required` → champ code à 6 chiffres ; relié → portefeuilles, dernière actualisation, erreurs, boutons « Actualiser » et « Se déconnecter » (confirmation) ; `expired` → message et champ PIN seul. Vider le champ PIN après envoi.
+- [ ] **Step 3: Implement** les routes (forme de `banque_kraken.py`) et la section JS : non relié → texte « Lecture seule : valeur et positions du PEA et du compte-titres. API non officielle de Trade Republic, qui peut cesser de fonctionner sans préavis. » + champs téléphone (`type="tel"`) et PIN (`type="password"`, `inputmode="numeric"`, `autocomplete="off"`) ; en attente → « Confirmez la connexion dans l'application Trade Republic… », interrogation de `/login/poll` toutes les 2 s tant que l'état est `pending` et que la section est affichée ; `authenticator_required` → champ code à 6 chiffres ; relié → portefeuilles, dernière actualisation, erreurs, boutons « Actualiser » et « Se déconnecter » (confirmation) ; `expired` → message et champ PIN seul. Vider le champ PIN après envoi. Dans l'onglet Épargne, la section Bourse reçoit un petit bouton « Actualiser » qui appelle `POST /api/tabs/banque/traderepublic/refresh` puis recharge l'onglet ; sur 503 ou une erreur de session expirée, il affiche « Trade Republic n'est pas relié ou la session a expiré : voir l'onglet Connexions ».
 - [ ] **Step 4: Run** → PASS ; `node --check app/web/tabs/banque-traderepublic.js app/web/tabs/banque.js`.
 - [ ] **Step 5: Commit** `feat(connexions): section Trade Republic`.
 
