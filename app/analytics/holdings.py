@@ -350,8 +350,8 @@ def dashboard(conn: sqlite3.Connection, period: Period, today: date) -> dict:
                        "value": value, "change": _change(value, ledger.value(before)),
                        "deposited": None, "gap": None, "unknown": value is None,
                        "balance_source": ledger.source(as_of), "balance_as_of": ledger.as_of(as_of)})
-    for wallet_id, label, category_id, provider in conn.execute(
-            "SELECT id, label, savings_category_id, provider FROM wallets ORDER BY id"):
+    for wallet_id, label, category_id, provider, last_sync_at, last_error in conn.execute(
+            "SELECT id, label, savings_category_id, provider, last_sync_at, last_error FROM wallets ORDER BY id"):
         snaps = _Snapshots(conn, wallet_id)
         market = provider in MARKET_PROVIDERS
         if market:      # titres et espèces jamais masqués ; une position sans cours, valorisée au prix d'achat,
@@ -368,7 +368,8 @@ def dashboard(conn: sqlite3.Connection, period: Period, today: date) -> dict:
         place = {"kind": "market" if market else "wallet", "provider": provider, "id": wallet_id, "name": label,
                  "category_id": category_id, "value": value,
                  "change": _change(value, None if past is None else past[0]), "deposited": deposited,
-                 "gap": None if value is None or deposited is None else value - deposited, "unknown": value is None}
+                 "gap": None if value is None or deposited is None else value - deposited, "unknown": value is None,
+                 "last_sync_at": last_sync_at, "last_error": last_error}     # dernière actualisation (réussie, échec)
         (market_places if market else wallet_places).append(place)
         places.append(place)
 

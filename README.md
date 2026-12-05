@@ -256,6 +256,8 @@ and of the Bourse section read the accounts on demand.
 
 - Prices are the last Lang & Schwarz (LSX) quotes, in euros. A position without an LSX price is valued at its
   average buy-in price and marked "au prix d'achat" (at buy-in price).
+- Each Bourse card shows when the account was last refreshed or, if the last refresh failed, why (expired session,
+  account not found, unexpected response…); the value stays that of the last successful reading.
 - Cash is not counted: the main account's cash is already tracked through Enable Banking, and the PEA cash is not
   available through this API.
 - If Trade Republic rejects the application version ("mise à jour d'Extranalyzer nécessaire", update needed), the

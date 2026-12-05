@@ -55,17 +55,18 @@ def test_probe_runs_end_to_end_on_fakes():
                 (200, {"status": "PENDING"}),
                 (200, {"status": "COMPLETED"},
                  [f"tr_session={JWT}; Path=/; Max-Age=300", "tr_refresh=secretrefresh; Path=/; Expires=Wed, 01 Jan 2031 00:00:00 GMT"]))
-            .on("GET", "/api/v1/auth/web/session", (200, {}, [f"tr_session={JWT}; Path=/; Max-Age=300"]))
-            .on("GET", "/api/v2/auth/account", (200, {"email": "perso@exemple.fr", "accounts": [{"iban": "FR7600000000"}]})))
+            .on("GET", "/api/v1/auth/web/session", (200, {}, [f"tr_session={JWT}; Path=/; Max-Age=300"])))
     ws = FakeWs(["connected"], on_send=_ws_handler)
     out, sleeps = io.StringIO(), []
     code = main([], input_fn=lambda prompt="": PHONE, getpass_fn=lambda prompt="": PIN, http=fake,
                 connector=FakeConnector(ws), out=out, sleep=sleeps.append)
     text = out.getvalue()
     assert code == 0 and sleeps == [2]
-    for secret in (PHONE, PIN, JWT, "secretrefresh", ISIN, PEA_NO, CTO_NO, AMOUNT, AVG, "perso@exemple.fr", "FR7600000000",
-                   "utilisateur-fictif"):
+    for secret in (PHONE, PIN, JWT, "secretrefresh", ISIN, PEA_NO, CTO_NO, AMOUNT, AVG, "utilisateur-fictif"):
         assert secret not in text
+    # GET /api/v2/auth/account renvoie beaucoup de données personnelles : jamais appelé
+    assert not any("/api/v2/auth/account" in r["url"] for r in fake.requests)
+    assert "auth/account" not in text
     assert "Confirmez" in text and "tr_session" in text and "Max-Age=300" in text and "tr_refresh" in text
     assert "COMPLETED" in text and "tax_wrapper_fr" in text and "default" in text
     assert "positions: list[1]" in text and "FORBIDDEN" in text

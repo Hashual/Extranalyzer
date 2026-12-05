@@ -25,6 +25,7 @@ WRAPPERS = {"pea": "tax_wrapper_fr", "cto": "default"}     # enveloppe -> clé d
 ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 MAX_ADJUSTED = 11              # nombres reçus bornés à moins de 10^12 : au-delà, valeur jugée invalide
 FATAL_CODES = {"NETWORK"}      # flux coupé : la lecture échoue plutôt que de tout valoriser au prix d'achat
+MAX_CENTS = 10 ** 15           # valeur d'une position bornée (l'entier SQLite plafonne à 2^63) : au-delà, invalide
 
 
 @dataclass
@@ -49,10 +50,12 @@ def _decimal(value) -> Decimal | None:
 
 
 def _cents(price: Decimal, amount: Decimal) -> int | None:
+    """Valeur en centimes ; None si elle est incalculable ou démesurée (jamais enregistrable en base)."""
     try:
-        return int((price * amount * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+        cents = int((price * amount * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
     except ArithmeticError:
         return None
+    return cents if abs(cents) < MAX_CENTS else None
 
 
 def securities_accounts(session: Session) -> dict[str, str]:

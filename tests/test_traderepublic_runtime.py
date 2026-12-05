@@ -558,6 +558,49 @@ def test_refresh_recreates_removed_wallet(db_path, tmp_path):
     assert set(wallet_ids(connect(db_path))) == {"pea", "cto"}
 
 
+def _last_errors(db_path) -> dict[str, str | None]:
+    conn = connect(db_path)
+    try:
+        return dict(conn.execute("SELECT address, last_error FROM wallets"))
+    finally:
+        conn.close()
+
+
+def test_refresh_without_any_account_in_claims_records_an_error(db_path, tmp_path):
+    fake = tr_http(poll=[confirmed()])
+    runtime = linked_runtime(db_path, tmp_path, fake)
+    conn = connect(db_path)
+    ids = wallet_ids(conn)
+    before = {k: wallet_value(conn, i, NOW.date()) for k, i in ids.items()}
+    conn.close()
+    claims = fixture("claims.json")
+    claims["act"]["acc"]["owner"] = {}
+    fake.on("GET", SESSION, renewed(claims=claims))
+    summary = runtime.refresh("manuelle")
+    assert (summary.refreshed, summary.errors) == (0, 2)
+    message = "réponse inattendue de Trade Republic (comptes introuvables)"
+    assert _last_errors(db_path) == {"traderepublic:pea": message, "traderepublic:cto": message}
+    assert [m for _, s, m in snapshots(db_path)][-2:] == [message, message]
+    assert runtime.state() == {"status": "linked", "phone_tail": "00", "message": message}
+    conn = connect(db_path)
+    assert {k: wallet_value(conn, i, NOW.date()) for k, i in ids.items()} == before    # dernier relevé gardé
+    conn.close()
+
+
+def test_refresh_with_one_account_missing_records_an_error_on_its_wallet(db_path, tmp_path):
+    fake = tr_http(poll=[confirmed()])
+    runtime = linked_runtime(db_path, tmp_path, fake)
+    claims = fixture("claims.json")
+    del claims["act"]["acc"]["owner"]["tax_wrapper_fr"]
+    fake.on("GET", SESSION, renewed(claims=claims))
+    summary = runtime.refresh("manuelle")
+    assert (summary.refreshed, summary.errors) == (1, 1)
+    assert _last_errors(db_path) == {"traderepublic:pea": "compte introuvable chez Trade Republic",
+                                     "traderepublic:cto": None}
+    assert snapshots(db_path)[-2:] == [("traderepublic:cto", "ok", None),
+                                       ("traderepublic:pea", "error", "compte introuvable chez Trade Republic")]
+
+
 def test_refresh_busy(db_path, tmp_path):
     fake = tr_http(poll=[confirmed()])
     runtime = linked_runtime(db_path, tmp_path, fake)
@@ -581,6 +624,18 @@ def test_refresh_busy(db_path, tmp_path):
         release.set()
         worker.join(5)
     assert runtime.refresh("manuelle").refreshed == 2
+
+
+def test_scheduled_tick_skips_while_a_login_is_pending(db_path, tmp_path):
+    clock, fake = Clock(), tr_http(poll=[confirmed()])
+    runtime = linked_runtime(db_path, tmp_path, fake, clock=clock)
+    assert runtime.start_login(None, PIN)["status"] == "pending"
+    asked = len(fake.requests)
+    runtime.scheduled_tick()                             # connexion en attente : rien n'est tenté
+    assert len(fake.requests) == asked
+    clock.advance(121)                                   # demande expirée : la synchro planifiée reprend
+    runtime.scheduled_tick()
+    assert any(r["url"].endswith(SESSION) for r in fake.requests[asked:])
 
 
 def test_scheduled_tick_never_raises(db_path, tmp_path):

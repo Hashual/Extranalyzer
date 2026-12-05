@@ -12,7 +12,7 @@ import sys
 import time
 from typing import Callable
 
-from .client import (BASE_URL, LOGIN_TIMEOUT_S, PREFERRED_VENUE, AuthClient, HttpTransport, Session, Stream, SESSION_COOKIE, TRError,
+from .client import (LOGIN_TIMEOUT_S, PREFERRED_VENUE, AuthClient, HttpTransport, Session, Stream, SESSION_COOKIE, TRError,
                      WsConnector, urllib_http, websockets_connector)
 
 POLL_EVERY_S = 2
@@ -385,15 +385,6 @@ def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = inpu
         session = refreshed
         show_cookies()
         say(f"Durée de la session après renouvellement : {_lifetime(session.claims())}")
-
-    def account_call() -> None:
-        status, _, raw = recorder("GET", BASE_URL + "/api/v2/auth/account", client._headers(session.cookies, False), None)
-        try:
-            shape = describe_shape(json.loads(raw))
-        except ValueError:
-            shape = "corps non JSON"
-        say(f"[GET /api/v2/auth/account] HTTP {status} : {shape}")
-    run("GET /api/v2/auth/account", account_call)
 
     stream, _ = run("ouverture du flux", lambda: Stream.open(connector, session))
     if stream is None:

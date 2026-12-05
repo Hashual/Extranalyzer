@@ -19,6 +19,7 @@ let marketNotice = null;                // échec du bouton « Actualiser » de 
 
 const TR_API = "/tabs/banque/traderepublic";
 const TR_UNLINKED = "Trade Republic n'est pas relié ou la session a expiré : ";
+const TR_EXPIRED = "session expirée : reconnectez Trade Republic";     // last_error d'un compte à la session expirée
 
 /** Portefeuille crypto ou compte boursier : les deux sont des portefeuilles côté serveur (même détail). */
 const isWallet = (p) => p.kind === "wallet" || p.kind === "market";
@@ -236,16 +237,37 @@ function placeCard(p, ctx) {
         : { title: "Voir la catégorie" } },
     ...lines)
     : el("div", { className: "place-card" }, ...lines);
+  // Session expirée : lien vers l'onglet Connexions, hors de la carte (un bouton ne peut pas en contenir un autre).
+  const reconnect = p.kind === "market" && p.last_error === TR_EXPIRED && hasTab(ctx, "banque")
+    ? el("button", { type: "button", className: "link", text: "Se reconnecter (onglet Connexions)",
+      on: { click: () => ctx.navigate("banque") } })
+    : null;
   const actions = wallet
     ? el("div", { className: "place-actions" }, canDetail
       ? el("button", { type: "button", className: "link", text: open ? "Masquer les positions" : "Voir les positions",
         on: { click: toggleDetail } })
-      : null)
+      : null, reconnect)
     : balanceActions(p, ctx);
   return el("div", { className: "place-wrap" }, card, actions);
 }
 
+/** "2026-12-05T09:00:00+00:00" → « 05/12/2026 10:00 » (heure locale). */
+function dateTime(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+}
+
+/** Compte boursier : date de la dernière actualisation, ou son échec (texte, jamais du HTML). */
+function marketInfo(p) {
+  if (p.last_error) {
+    return el("span", { className: "error place-info", text: `dernière actualisation en échec : ${p.last_error}` });
+  }
+  return el("span", { className: "muted place-info",
+    text: p.last_sync_at ? `actualisé le ${dateTime(p.last_sync_at)}` : "pas encore actualisé" });
+}
+
 function walletInfo(p) {
+  if (p.kind === "market") return marketInfo(p);
   if (p.deposited === null) return el("span", { className: "muted place-info", text: "versé inconnu" });
   return el("span", { className: "place-info" }, `Versé ${money(p.deposited, "balance")}`,
     p.gap !== null ? el("span", {}, " · écart ", signedGap(p.gap)) : null);

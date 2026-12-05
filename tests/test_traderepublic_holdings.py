@@ -169,6 +169,20 @@ def test_oversized_numbers_skip_the_position(caplog, field, value, lsx):
     assert "1 position(s) ignorée(s)" in caplog.text
 
 
+def test_value_beyond_sqlite_integer_skips_the_position(caplog):
+    """Cours et quantité acceptés un à un (< 10^12), mais leur produit en centimes dépasserait l'entier SQLite."""
+    portfolio = fixture("portfolio_pea.json")
+    portfolio["categories"][0]["positions"][1] |= {"netSize": "99999999999", "averageBuyIn": "99999999999"}
+    script = pea_script() | {("compactPortfolioByType", PEA_NO): portfolio,
+                             ("ticker", f"{ACTION}.LSX"): ticker("99999999999")}
+    stream, _, _ = fake_stream(script)
+    with caplog.at_level(logging.WARNING, logger="app.sources.traderepublic.holdings"):
+        reading = read_wrapper(stream, PEA_NO)
+    assert [p.mint for p in reading.positions] == [FONDS]
+    assert reading.total_eur_cents == 125005
+    assert "1 position(s) ignorée(s)" in caplog.text
+
+
 def test_no_cash_position_and_no_available_cash_request():
     session = Session({"tr_session": make_jwt(fixture("claims.json"))})
     stream, ws, asked = fake_stream(pea_script() | {("compactPortfolioByType", CTO_NO): fixture("portfolio_cto.json"),

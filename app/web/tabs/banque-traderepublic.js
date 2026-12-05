@@ -2,13 +2,16 @@
 // Trade Republic du téléphone ; PEA et compte-titres lus en lecture seule, valeurs et positions dans l'onglet Épargne.
 // Le PIN n'est jamais gardé côté navigateur (champ vidé dès l'envoi) ; le numéro n'est rappelé que par ses
 // 2 derniers chiffres. Aucun montant n'est affiché ici.
-import { confirmDialog, el, hasTab, section } from "../ui.js";
+import { confirmDialog, el, hasTab } from "../ui.js";
 
 const API = "/tabs/banque/traderepublic";
 const POLL_MS = 2000;               // interrogation de /login/poll tant que la connexion attend sa confirmation
 const ATTACH_WAIT_MS = 30000;       // délai laissé à la section pour apparaître à l'écran avant d'abandonner
+const RECHECK_MS = 8000;            // un seul nouvel affichage après la connexion, le temps de la première lecture
+const LINKED_NOTICE = "Trade Republic relié.";
 
 let lastNotice = null;      // résultat d'une action, affiché une fois après le rafraîchissement
+let recheckAfterLink = false;       // connexion tout juste confirmée : la section se redessine une fois, plus tard
 
 function dateTime(iso) {
   if (!iso) return "jamais";
@@ -82,10 +85,16 @@ function codeForm(ctx) {
     code.value = "";
     if (!/^[0-9]{6}$/.test(value)) throw new Error("le code compte 6 chiffres");
     const state = await ctx.api.post(`${API}/login/code`, { code: value });
-    if (state.status === "linked") return "Trade Republic relié : première lecture des comptes en cours…";
+    if (state.status === "linked") return linkedNotice();
   }, ctx, { className: "primary" });
   submitOnEnter([code], send);
   return el("div", { className: "filters" }, code, send);
+}
+
+/** Connexion confirmée : avis affiché une fois, et un seul nouvel affichage prévu pour montrer la première lecture. */
+function linkedNotice() {
+  recheckAfterLink = true;
+  return LINKED_NOTICE;
 }
 
 /**
@@ -118,7 +127,7 @@ function watchLogin(node, info, ctx) {
       setTimeout(tick, POLL_MS);
       return;
     }
-    if (state.status === "linked") lastNotice = "Trade Republic relié : première lecture des comptes en cours…";
+    if (state.status === "linked") lastNotice = linkedNotice();
     await ctx.refresh();
   };
   setTimeout(tick, POLL_MS);
@@ -202,18 +211,33 @@ function authenticatorView(state, ctx) {
     codeForm(ctx));
 }
 
+/**
+ * Un seul nouvel affichage, quelques secondes après la connexion, si la première lecture n'avait pas encore abouti
+ * (jamais d'interrogation sans fin) ; rien si la section a quitté l'écran entre-temps.
+ */
+function recheckOnce(node, ctx) {
+  recheckAfterLink = false;
+  setTimeout(() => { if (node.isConnected) ctx.refresh(); }, RECHECK_MS);
+}
+
 function linkedView(state, notice, ctx) {
+  // Avis tiré des données : affiché tant qu'aucun compte n'a encore de relevé ni d'échec.
   const firstReading = state.wallets.length > 0 && state.wallets.every((w) => !w.last_sync_at && !w.last_error);
-  return el("section", { className: "card" },
+  const node = el("section", { className: "card" },
     head("Relié en lecture seule (PEA et compte-titres).", refreshButton(ctx), logoutButton(ctx)),
     noticeLine(notice),
     stateMessage(state),
     walletsList(state.wallets),
-    firstReading ? el("p", { className: "muted", attrs: { role: "status" }, text: "Première lecture en cours : "
-      + "cliquez sur « Actualiser » dans un moment si les comptes n'ont pas encore de relevé." }) : null,
+    firstReading ? el("p", { className: "muted", attrs: { role: "status" }, text: "Première lecture des comptes en "
+      + "cours : cliquez sur « Actualiser » dans un moment si les comptes n'ont pas encore de relevé." }) : null,
     state.wallets.length ? null : el("p", { className: "muted", text: "Aucun compte lu pour l'instant : cliquez sur "
       + "« Actualiser »." }),
     toSavings(state, ctx));
+  if (recheckAfterLink) {
+    if (firstReading) recheckOnce(node, ctx);
+    else recheckAfterLink = false;
+  }
+  return node;
 }
 
 function expiredView(state, notice, ctx) {

@@ -47,6 +47,8 @@ FAILED_MESSAGE = "connexion refusée ou expirée, recommencez"
 INCOMPLETE_MESSAGE = "connexion incomplète, recommencez"
 EXPIRED_MESSAGE = "session expirée : reconnectez Trade Republic"
 VERSION_MESSAGE = "Trade Republic a refusé la version de l'application : mise à jour d'Extranalyzer nécessaire"
+NO_ACCOUNT_MESSAGE = "réponse inattendue de Trade Republic (comptes introuvables)"
+MISSING_ACCOUNT_MESSAGE = "compte introuvable chez Trade Republic"
 
 
 class NotConfigured(RuntimeError):
@@ -352,6 +354,9 @@ class TradeRepublicRuntime:
                             log.error("session Trade Republic renouvelée non enregistrée (%s)", type(exc).__name__)
                 with Stream.open(self._connector, renewed) as stream:
                     readings = read_all(renewed, stream)
+                if not readings:             # aucun compte-titres dans la session : échec, jamais un succès muet
+                    readings, error = None, NO_ACCOUNT_MESSAGE
+                    log.error("lecture Trade Republic impossible (aucun compte-titres dans la session)")
             except SessionExpired:
                 error, expired = EXPIRED_MESSAGE, True
             except VersionRejected:
@@ -365,10 +370,13 @@ class TradeRepublicRuntime:
 
             def record(conn):
                 if readings is not None:
+                    missing = {k: i for k, i in wallet_ids(conn).items() if k not in readings}
                     targets = ensure_wallets(conn, taken_at, readings)
                     for kind, wallet_id in targets.items():
                         wallets.record_reading(conn, wallet_id, taken_at, readings[kind])
-                    return RefreshSummary(refreshed=len(targets), errors=0)
+                    for wallet_id in missing.values():     # enveloppe disparue de la session : jamais figée en silence
+                        wallets.record_error(conn, wallet_id, taken_at, MISSING_ACCOUNT_MESSAGE)
+                    return RefreshSummary(refreshed=len(targets), errors=len(missing))
                 targets = wallet_ids(conn)
                 for wallet_id in targets.values():
                     wallets.record_error(conn, wallet_id, taken_at, error)
@@ -388,9 +396,11 @@ class TradeRepublicRuntime:
             self._lock.release()
 
     def scheduled_tick(self) -> None:
-        """Un tour de la synchro planifiée ; n'échoue jamais. Rien n'est tenté sans session ou session expirée."""
+        """Un tour de la synchro planifiée ; n'échoue jamais. Rien n'est tenté sans session, session expirée ou
+        connexion en attente (confirmation ou code d'authentificateur)."""
         with self._guard:
-            idle = self._session is None or self._status == "expired"
+            self._expire_pending()
+            idle = self._session is None or self._status == "expired" or self._pending is not None
         if idle:
             return
         try:

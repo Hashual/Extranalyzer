@@ -617,6 +617,19 @@ def test_market_wallets_are_not_crypto(conn):
     assert h.market_tracked_since(conn) == date(2026, 2, 2)
 
 
+def test_market_places_expose_last_refresh_and_its_error(conn):
+    _, pea = _kraken_and_pea(conn)
+    cto = _market_wallet(conn, "cto", "Trade Republic CTO")
+    conn.execute("UPDATE wallets SET last_sync_at = '2026-02-02T08:00:00+00:00' WHERE id = ?", (pea,))
+    conn.execute("UPDATE wallets SET last_error = 'session expirée : reconnectez Trade Republic' WHERE id = ?", (cto,))
+    d = h.dashboard(conn, Period(date(2026, 2, 1), date(2026, 2, 28)), date(2026, 3, 1))
+    by_name = {p["name"]: p for p in d["places"]}
+    assert by_name["Trade Republic PEA"]["last_sync_at"] == "2026-02-02T08:00:00+00:00"
+    assert by_name["Trade Republic PEA"]["last_error"] is None
+    assert by_name["Trade Republic CTO"]["last_sync_at"] is None
+    assert by_name["Trade Republic CTO"]["last_error"] == "session expirée : reconnectez Trade Republic"
+
+
 def test_market_block_without_market_wallet(conn):
     w = _wallet(conn)
     _snap(conn, w, "2026-02-01T08:00:00+00:00", 1_000)
