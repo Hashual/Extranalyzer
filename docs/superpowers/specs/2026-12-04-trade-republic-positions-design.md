@@ -141,15 +141,17 @@ attend au plus le délai du proxy). Choix laissé au constructeur, dans le respe
 
 Sur le WebSocket (`connect 31 {...}`, puis `sub <id> <json>`, réponses `A`/`D`/`C`/`E`) :
 
-1. **Comptes** : claims du jeton (cookie `tr_claims`), `act.acc.owner.<enveloppe>.sec[0]` : `default` → CTO,
+1. **Comptes** : claims du jeton de session (cookie `tr_session`, comme la sonde), `act.acc.owner.<enveloppe>.sec[0]` : `default` → CTO,
    `tax_wrapper_fr` → PEA (confirmé, et cohérent avec `accountPairs` : `productType` `DEFAULT` et `TAX_WRAPPER`).
    Aucun appel réseau supplémentaire.
 2. **Positions** : `compactPortfolioByType` `{secAccNo}` → `{categories: [{categoryType, positions: [...]}]}` ;
    chaque position `{isin, name, netSize, averageBuyIn, virtualSize, status, instrumentType, imageId, …}`, nombres
    en **chaînes**. Le nom vient de la position.
-3. **Cours** : `ticker` `ISIN.LSX` d'abord (`{bid, ask, last, pre, open: {time, price (chaîne), size}}`, prix
-   retenu : `last.price`) ; seulement si LSX est refusée ou muette, `instrument` par ISIN puis `ticker` sur la
-   première place de `exchangeIds`. Valeur = cours × quantité.
+3. **Cours** : `ticker` `ISIN.LSX` seulement (`{bid, ask, last, pre, open: {time, price (chaîne), size}}`, prix
+   retenu : `last.price`). LSX cote en euros ; les autres places de `instrument` ne disent pas leur devise, donc
+   aucun repli sur une autre place (un prix en dollars serait compté en euros sans le dire). LSX refusée, muette
+   ou sans prix utilisable → valorisation au prix d'achat (point 5). Après un premier délai dépassé, les ISIN
+   suivants de la même lecture passent directement au prix d'achat. Valeur = cours × quantité.
 4. **Espèces** : non lues (voir § 5.2).
 5. Chaque attente est bornée (30 s). Une position sans cours est valorisée au **prix moyen d'achat** et marquée
    comme telle (`price_source`), plutôt que retirée du total ; le relevé compte ces positions dans

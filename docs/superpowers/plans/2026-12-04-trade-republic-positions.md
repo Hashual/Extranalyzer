@@ -126,7 +126,7 @@ Personne d'autre que l'utilisateur ne peut faire cette étape.
   - `test_malformed_positions_are_skipped` : une position sans `isin`, une avec `netSize` non numérique → ignorées, les autres lues.
   - `test_portfolio_error_frame_fails_the_reading` : `E` sur `compactPortfolioByType` → `TRError`.
 - [ ] **Step 2: Run** `.venv/Scripts/python -m pytest tests/test_traderepublic_holdings.py -q` → FAIL.
-- [ ] **Step 3: Implement** `holdings.py`. Montants en `Decimal` à partir des chaînes (`netSize`, `averageBuyIn`, `last.price`) ; centimes avec `ROUND_HALF_UP`. Au plus une requête `ticker` LSX par ISIN distinct ; `instrument` seulement si LSX échoue.
+- [ ] **Step 3: Implement** `holdings.py`. Montants en `Decimal` à partir des chaînes (`netSize`, `averageBuyIn`, `last.price`) ; centimes avec `ROUND_HALF_UP`. Au plus une requête `ticker` LSX par ISIN distinct ; jamais d'`instrument` (ruling de relecture T4 : pas de repli sur une autre place, devise inconnue).
 - [ ] **Step 4: Run** → PASS.
 - [ ] **Step 5: Commit** `feat(traderepublic): lecture des positions du PEA et du compte-titres`.
 
