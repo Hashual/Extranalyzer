@@ -17,7 +17,7 @@ from app.main import create_app
 from app.sources.solana.runtime import RefreshBusy
 from app.sources.traderepublic.client import TRError
 from app.sources.traderepublic.runtime import ADDRESSES, LABELS, PROVIDER, LoginInvalid, NotConfigured, \
-    TradeRepublicRuntime, ensure_wallets, wallet_ids
+    TradeRepublicRuntime, _start_daemon, ensure_wallets, wallet_ids
 from app.store.db import connect
 from tests.faketr import PHONE, PIN, PROCESS_ID, FakeConnector, FakeTR, FakeWs, make_jwt
 from tests.test_traderepublic_holdings import ACTION, CTO_NO, FONDS, PEA_NO, TRACKER, fixture, ticker
@@ -104,10 +104,27 @@ def _runner(path):
     return run
 
 
-def make_runtime(db_path, http, ws=None, session_file=None, clock=None) -> TradeRepublicRuntime:
+def run_now(fn):
+    fn()
+
+
+def make_runtime(db_path, http, ws=None, session_file=None, clock=None, spawn=run_now) -> TradeRepublicRuntime:
+    """Actualisation de connexion exécutée sur place (par défaut) pour des tests déterministes."""
     run = _runner(db_path)
     return TradeRepublicRuntime(run, run, http=http, connector=ws or tr_ws(), clock=clock or Clock(),
-                                session_file=session_file)
+                                session_file=session_file, spawn=spawn)
+
+
+def unreachable_on(fake: FakeTR, suffix: str, times: int = 1):
+    """Transport qui échoue comme un réseau coupé sur les `times` premiers appels de `suffix`, puis délègue à `fake`."""
+    left = [times]
+
+    def http(method, url, headers, body):
+        if url.endswith(suffix) and left[0] > 0:
+            left[0] -= 1
+            raise TRError(0, "NETWORK", "Trade Republic injoignable")
+        return fake(method, url, headers, body)
+    return http
 
 
 def linked_runtime(db_path, tmp_path, http=None, ws=None, clock=None) -> TradeRepublicRuntime:
@@ -241,6 +258,92 @@ def test_login_version_rejected_and_unreachable(db_path, tmp_path):
     fake.on("POST", LOGIN, (503, {}))
     with pytest.raises(TRError):                         # injoignable ou en panne : à la route d'en faire un 502
         runtime.start_login(PHONE, PIN)
+    assert runtime.state()["status"] == "failed"
+
+
+@pytest.mark.parametrize("broken,message", [("http", "erreur Trade Republic (HTTP 503)"),
+                                            ("network", "Trade Republic injoignable")])
+def test_start_login_error_never_freezes_a_pending_state(db_path, broken, message):
+    clock, fake = Clock(), tr_http(poll=[PENDING])
+    runtime = make_runtime(db_path, fake, clock=clock)
+    assert runtime.start_login(PHONE, PIN)["status"] == "pending"
+    if broken == "http":
+        fake.on("POST", LOGIN, (503, {}))
+    else:
+        runtime._http = unreachable_on(fake, LOGIN)
+    with pytest.raises(TRError):
+        runtime.start_login(PHONE, PIN)
+    assert runtime.state() == {"status": "failed", "phone_tail": None, "message": message}
+    clock.advance(1000)
+    asked = len(fake.requests)
+    assert runtime.poll_login()["status"] == "failed" and len(fake.requests) == asked
+
+
+def test_poll_network_error_keeps_process_and_its_deadline(db_path, tmp_path):
+    clock, fake = Clock(), tr_http(poll=[confirmed()])
+    runtime = make_runtime(db_path, unreachable_on(fake, POLL), session_file=tmp_path / "traderepublic.session",
+                           clock=clock)
+    runtime.start_login(PHONE, PIN)
+    with pytest.raises(TRError):
+        runtime.poll_login()
+    assert runtime.state() == {"status": "pending", "phone_tail": "00", "message": "Trade Republic injoignable"}
+    assert runtime.poll_login()["status"] == "linked"        # même processus, nouvel essai réussi
+
+    runtime = make_runtime(db_path, unreachable_on(fake, POLL, times=99), clock=clock)
+    runtime.start_login(PHONE, PIN)
+    with pytest.raises(TRError):
+        runtime.poll_login()
+    clock.advance(121)
+    assert runtime.state() == {"status": "failed", "phone_tail": None, "message": "confirmation non reçue, recommencez"}
+
+
+def test_send_code_network_error_keeps_process_until_600_s(db_path):
+    clock = Clock()
+    fake = tr_http(poll=[(200, {"status": "AUTHENTICATOR_REQUIRED"})])
+    fake.on("POST", CODE, (200, {}))
+    runtime = make_runtime(db_path, unreachable_on(fake, CODE, times=99), clock=clock)
+    runtime.start_login(PHONE, PIN)
+    runtime.poll_login()
+    with pytest.raises(TRError):
+        runtime.send_code("123456")
+    state = runtime.state()
+    assert state["status"] == "authenticator_required" and state["message"] == "Trade Republic injoignable"
+    clock.advance(601)
+    assert runtime.state()["status"] == "failed"
+
+
+def test_confirming_poll_returns_before_the_first_refresh(db_path, tmp_path):
+    spawned, ws = [], tr_ws()
+    runtime = make_runtime(db_path, tr_http(poll=[confirmed()]), ws, tmp_path / "traderepublic.session",
+                           spawn=spawned.append)
+    runtime.start_login(PHONE, PIN)
+    assert runtime.poll_login()["status"] == "linked"
+    assert len(spawned) == 1 and ws.calls == [] and snapshots(db_path) == []
+    assert set(wallet_ids(connect(db_path))) == {"pea", "cto"}      # cartes créées tout de suite
+    spawned[0]()
+    assert sorted(s for _, s, _ in snapshots(db_path)) == ["ok", "ok"]
+
+
+def test_login_refresh_after_logout_is_silent(db_path, tmp_path, caplog):
+    spawned, fake = [], tr_http(poll=[confirmed()])
+    runtime = make_runtime(db_path, fake, session_file=tmp_path / "traderepublic.session", spawn=spawned.append)
+    runtime.start_login(PHONE, PIN)
+    runtime.poll_login()
+    runtime.logout()
+    spawned[0]()                                         # NotConfigured avalé, rien d'écrit ni de demandé
+    assert snapshots(db_path) == [] and not any(r["url"].endswith(SESSION) for r in fake.requests)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_default_spawn_runs_in_a_daemon_thread():
+    done, seen = threading.Event(), []
+
+    def job():
+        seen.append(threading.current_thread())
+        done.set()
+    _start_daemon(job)
+    assert done.wait(5)
+    assert seen[0] is not threading.main_thread() and seen[0].daemon
 
 
 def test_authenticator_flow(db_path, tmp_path):
@@ -363,6 +466,24 @@ def test_refresh_saves_rotated_cookies(db_path, tmp_path):
     assert saved["cookies"]["tr_refresh"] == "refresh-fictif-3" and saved["phone"] == PHONE
     if os.name == "posix":
         assert stat.S_IMODE(session_file.stat().st_mode) == 0o600
+
+
+def test_session_save_failure_keeps_rotated_cookies_in_memory(db_path, tmp_path, caplog):
+    fake = tr_http(poll=[confirmed()], refresh=[renewed(REFRESH_2), renewed("refresh-fictif-3")])
+    runtime = make_runtime(db_path, fake, session_file=tmp_path / "traderepublic.session")
+
+    def disk_full(*_):
+        raise OSError("disque plein")
+    runtime.start_login(PHONE, PIN)
+    runtime.poll_login()                                 # confirmation enregistrée, puis renouvellement (REFRESH_2)
+    runtime._save = disk_full
+    assert runtime.refresh("manuelle").refreshed == 2   # l'échec d'écriture ne fait pas échouer la lecture
+    renewals = [r for r in fake.requests if r["url"].endswith(SESSION)]
+    assert f"tr_refresh={REFRESH_2}" in renewals[-1]["headers"]["Cookie"]
+    assert runtime.refresh("manuelle").refreshed == 2
+    renewals = [r for r in fake.requests if r["url"].endswith(SESSION)]
+    assert "tr_refresh=refresh-fictif-3" in renewals[-1]["headers"]["Cookie"]   # jeton tourné gardé en mémoire
+    assert "OSError" in caplog.text and runtime.state()["message"] is None
 
 
 def test_logout_deletes_session_keeps_wallets_and_history(db_path, tmp_path):

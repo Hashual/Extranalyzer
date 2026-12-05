@@ -61,6 +61,10 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _start_daemon(fn: Callable[[], None]) -> None:
+    threading.Thread(target=fn, name="actualisation-traderepublic", daemon=True).start()
+
+
 def _committed(fn):
     def run(conn):
         result = fn(conn)
@@ -136,8 +140,8 @@ def _read_session_file(path: Path | None) -> _Stored | None:
 class TradeRepublicRuntime:
     def __init__(self, read: Runner, write: Runner, http: HttpTransport = urllib_http,
                  connector: WsConnector = websockets_connector, clock: Callable[[], datetime] = _utc_now,
-                 session_file: Path | None = None):
-        self._read, self._write, self._clock = read, write, clock
+                 session_file: Path | None = None, spawn: Callable[[Callable[[], None]], None] = _start_daemon):
+        self._read, self._write, self._clock, self._spawn = read, write, clock, spawn
         self._http, self._connector, self._session_file = http, connector, session_file
         self._guard = threading.Lock()       # état de connexion et fichier de session (réseau de connexion compris)
         self._lock = threading.Lock()        # une seule actualisation à la fois
@@ -152,9 +156,12 @@ class TradeRepublicRuntime:
     # --- état ------------------------------------------------------------------------------------------------
 
     def _expire_pending(self) -> None:
-        """Délais de connexion : confirmation sur le téléphone en 120 s, processus oublié après 600 s."""
+        """Délais de connexion : confirmation sur le téléphone en 120 s, processus oublié après 600 s. Jamais d'état
+        d'attente sans processus (il ne pourrait plus expirer)."""
         login = self._pending
         if login is None:
+            if self._status in ("pending", "authenticator_required"):
+                self._fail(TIMEOUT_MESSAGE)
             return
         elapsed = (self._clock() - login.started).total_seconds()
         if elapsed > PENDING_TTL_S or (self._status == "pending" and elapsed > LOGIN_TIMEOUT_S):
@@ -217,13 +224,17 @@ class TradeRepublicRuntime:
             except LoginRejected:
                 self._fail(REJECTED_MESSAGE)
                 return self._state()
+            except TRError as exc:           # injoignable ou en panne : état propre, la route en fait un 502
+                self._fail(exc.message)
+                raise
             self._pending = _Login(client, process_id, phone, device_id, self._clock())
             self._status, self._message = "pending", None
             log.info("connexion Trade Republic demandée : confirmation attendue sur le téléphone")
             return self._state()
 
     def poll_login(self) -> dict:
-        """Une interrogation de Trade Republic au plus. TRError si Trade Republic est injoignable (processus gardé)."""
+        """Une interrogation de Trade Republic au plus. TRError si Trade Republic est injoignable (processus gardé,
+        délais toujours appliqués). Confirmée : renvoie `linked` sans attendre la première actualisation."""
         with self._guard:
             self._expire_pending()
             login = self._pending
@@ -252,6 +263,9 @@ class TradeRepublicRuntime:
             except LoginRejected:
                 self._message = CODE_REJECTED_MESSAGE
                 return self._state()
+            except TRError as exc:           # processus gardé : un nouvel essai reste possible jusqu'à 600 s
+                self._message = exc.message
+                raise
             linked = self._poll(login)
         if linked:
             self._refresh_after_login()
@@ -267,6 +281,9 @@ class TradeRepublicRuntime:
         except LoginRejected:
             self._fail(FAILED_MESSAGE)
             return False
+        except TRError as exc:               # processus gardé, délais toujours appliqués
+            self._message = exc.message
+            raise
         if status in ("pending", "authenticator_required"):
             self._status, self._message = status, None
             return False
@@ -284,13 +301,23 @@ class TradeRepublicRuntime:
         return True
 
     def _refresh_after_login(self) -> None:
-        kinds = securities_accounts(self._session) if self._session else {}
+        """Portefeuilles créés tout de suite ; première actualisation en arrière-plan (la requête n'attend pas)."""
+        with self._guard:
+            session = self._session
+        if session is None:
+            return                           # déconnecté entre-temps
+        kinds = securities_accounts(session)
         now = self._clock().isoformat()
         self._write(_committed(lambda conn: ensure_wallets(conn, now, kinds)))
+        self._spawn(self._login_refresh)
+
+    def _login_refresh(self) -> None:
         try:
             self.refresh("connexion")
-        except RefreshBusy:
-            pass                             # une actualisation déjà en cours ; le prochain tour relira tout
+        except (RefreshBusy, NotConfigured):
+            pass                             # déjà en cours, ou déconnecté entre-temps
+        except Exception as exc:     # noqa: BLE001 — fil d'arrière-plan : journalisé sans détail sensible
+            log.error("échec de l'actualisation de connexion Trade Republic (%s)", type(exc).__name__)
 
     def logout(self) -> None:
         """Oublie la session et le numéro (fichier supprimé) ; les portefeuilles et leur historique restent."""
@@ -318,8 +345,11 @@ class TradeRepublicRuntime:
                 renewed = AuthClient(self._http, device_id).refresh(session)
                 with self._guard:
                     if self._session is session:     # ni déconnexion ni nouvelle connexion entre-temps
-                        self._save(phone, device_id, renewed)
-                        self._session = session = renewed
+                        self._session = session = renewed    # en mémoire d'abord : `tr_refresh` a pu changer
+                        try:
+                            self._save(phone, device_id, renewed)
+                        except OSError as exc:
+                            log.error("session Trade Republic renouvelée non enregistrée (%s)", type(exc).__name__)
                 with Stream.open(self._connector, renewed) as stream:
                     readings = read_all(renewed, stream)
             except SessionExpired:
