@@ -1,10 +1,11 @@
 // Onglet « Connexions » (id banque) : connexions Enable Banking (une par banque), comptes bancaires (rattachement, type, contrôle
-// de solde), ajout d'une banque choisie dans la liste d'Enable Banking, synchros ; portefeuilles Solana et
-// tickets de caisse Gmail (modules voisins).
+// de solde), ajout d'une banque choisie dans la liste d'Enable Banking, synchros ; portefeuilles Solana, comptes
+// Kraken et Trade Republic, tickets de caisse Gmail (modules voisins).
 import { confirmDialog, el, emptyNote, formatDate, money, promptDialog, section } from "../ui.js";
 import { gmailSection } from "./banque-gmail.js";
 import { walletsSection } from "./banque-wallets.js";
 import { krakenSection } from "./banque-kraken.js";
+import { traderepublicSection } from "./banque-traderepublic.js";
 
 export const id = "banque";
 export const title = "Connexions";
@@ -301,10 +302,12 @@ export async function render(container, ctx) {
     text: `Portefeuilles Solana : ${e.message}` }));
   const kraken = await krakenSection(ctx).catch((e) => el("p", { className: "error", attrs: { role: "alert" },
     text: `Compte Kraken : ${e.message}` }));
+  const traderepublic = await traderepublicSection(ctx).catch((e) => el("p", { className: "error",
+    attrs: { role: "alert" }, text: `Trade Republic : ${e.message}` }));
   const gmail = await gmailSection(ctx).catch((e) => el("p", { className: "error", attrs: { role: "alert" },
     text: `Tickets de caisse (Gmail) : ${e.message}` }));
   if (!data.configured && !data.links.length) {
-    container.replaceChildren(notConfigured(), wallets, kraken, gmail);
+    container.replaceChildren(notConfigured(), wallets, kraken, traderepublic, gmail);
     return;
   }
   container.replaceChildren(...[
@@ -315,6 +318,7 @@ export async function render(container, ctx) {
     data.configured ? addBankCard(data, ctx) : null,
     wallets,
     kraken,
+    traderepublic,
     gmail,
     runsCard(data),
     data.configured ? pasteCard(ctx) : null,
