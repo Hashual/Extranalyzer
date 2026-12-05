@@ -1,8 +1,0 @@
-{
-  "isin": "ZZFICTIF0002",
-  "name": "Action Fictive SA",
-  "shortName": "Fictive",
-  "typeId": "stock",
-  "exchangeIds": ["LSX", "TUB", "BHS"],
-  "exchangeStatuses": {"LSX": "OPEN"}
-}

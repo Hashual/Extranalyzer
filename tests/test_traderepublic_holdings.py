@@ -14,6 +14,8 @@ FIXTURES = Path(__file__).parent / "fixtures" / "traderepublic"
 PEA_NO, CTO_NO = "0000000021", "0000000011"     # numéros fictifs de claims.json
 FONDS, ACTION, TRACKER = "ZZFICTIF0001", "ZZFICTIF0002", "ZZFICTIF0003"
 SILENT = object()                               # aucune réponse : l'attente expire
+BROKEN = object()                               # flux coupé à l'envoi de l'abonnement
+HUGE = "1e999999999"
 
 
 def fixture(name: str):
@@ -34,7 +36,7 @@ class Refused:
 
 
 def fake_stream(script: dict) -> tuple[Stream, FakeWs, list[tuple[str, str | None]]]:
-    """Flux fictif : `script[(type, id ou secAccNo)]` = réponse, `Refused()` ou `SILENT` (défaut : SILENT)."""
+    """Flux fictif : `script[(type, id ou secAccNo)]` = réponse, `Refused()`, `SILENT` (défaut) ou `BROKEN`."""
     asked: list[tuple[str, str | None]] = []
 
     def on_send(text: str) -> list[str]:
@@ -45,6 +47,8 @@ def fake_stream(script: dict) -> tuple[Stream, FakeWs, list[tuple[str, str | Non
         key = (payload["type"], payload.get("id") or payload.get("secAccNo"))
         asked.append(key)
         answer = script.get(key, SILENT)
+        if answer is BROKEN:
+            raise TRError(0, "NETWORK", "Trade Republic injoignable")
         if answer is SILENT:
             return []
         if isinstance(answer, Refused):
@@ -92,8 +96,7 @@ def test_read_wrapper_values_positions_with_ticker():
 
 @pytest.mark.parametrize("failure", [Refused("FORBIDDEN"), SILENT])
 def test_missing_ticker_falls_back_to_buy_in(failure):
-    stream, _, _ = fake_stream(pea_script() | {("ticker", f"{ACTION}.LSX"): failure,
-                                                   ("instrument", ACTION): failure})
+    stream, _, _ = fake_stream(pea_script() | {("ticker", f"{ACTION}.LSX"): failure})
     reading = read_wrapper(stream, PEA_NO)
     action = next(p for p in reading.positions if p.mint == ACTION)
     assert action.price_source == "buy_in"
@@ -104,21 +107,66 @@ def test_missing_ticker_falls_back_to_buy_in(failure):
 
 
 @pytest.mark.parametrize("failure", [Refused("FORBIDDEN"), SILENT])
-def test_preferred_venue_then_first_available(failure):
-    stream, _, asked = fake_stream(pea_script())
-    read_wrapper(stream, PEA_NO)
-    assert ("instrument", FONDS) not in asked and ("instrument", ACTION) not in asked
-    assert asked.count(("ticker", f"{ACTION}.LSX")) == 1
-
-    stream, _, asked = fake_stream(pea_script() | {("ticker", f"{ACTION}.LSX"): failure,
-                                                   ("instrument", ACTION): fixture("instrument.json"),
-                                                   ("ticker", f"{ACTION}.TUB"): ticker("10.255")})
+def test_lsx_only_and_failure_never_requests_instrument(failure):
+    stream, ws, asked = fake_stream(pea_script() | {("ticker", f"{ACTION}.LSX"): failure})
     reading = read_wrapper(stream, PEA_NO)
-    assert [k for k in asked if ACTION in (k[1] or "")] == [
-        ("ticker", f"{ACTION}.LSX"), ("instrument", ACTION), ("ticker", f"{ACTION}.TUB")]
+    assert asked == [("compactPortfolioByType", PEA_NO), ("ticker", f"{FONDS}.LSX"), ("ticker", f"{ACTION}.LSX")]
+    assert not any('"instrument"' in text for text in ws.sent)
+    assert [p.price_source for p in reading.positions] == ["traderepublic", "buy_in"]
+
+
+def test_timeout_stops_ticker_requests_for_the_rest_of_the_reading():
+    session = Session({"tr_session": make_jwt(fixture("claims.json"))})
+    script = pea_script() | {("ticker", f"{FONDS}.LSX"): SILENT,
+                             ("compactPortfolioByType", CTO_NO): fixture("portfolio_cto.json"),
+                             ("ticker", f"{TRACKER}.LSX"): ticker("60.00")}
+    stream, _, asked = fake_stream(script)
+    readings = read_all(session, stream)
+    assert [k for k in asked if k[0] == "ticker"] == [("ticker", f"{FONDS}.LSX")]
+    assert readings["pea"].unpriced_count == 2 and readings["cto"].unpriced_count == 2
+    assert readings["pea"].total_eur_cents == 100154 + 12450                         # 80,1234 × 12,5 et 41,50 × 3
+
+    stream, _, asked = fake_stream(pea_script() | {("ticker", f"{FONDS}.LSX"): Refused("FORBIDDEN")})
+    reading = read_wrapper(stream, PEA_NO)                                            # un refus n'arrête rien
+    assert ("ticker", f"{ACTION}.LSX") in asked
+    assert reading.unpriced_count == 1
+
+
+@pytest.mark.parametrize("last", [None, {"time": 1, "size": 1}, {"price": "0"}, {"price": "abc"}, {"price": HUGE}])
+def test_unusable_last_price_falls_back_to_buy_in(last):
+    answer = fixture("ticker.json")
+    if last is None:
+        del answer["last"]
+    else:
+        answer["last"] = last
+    stream, _, _ = fake_stream(pea_script() | {("ticker", f"{ACTION}.LSX"): answer})
+    reading = read_wrapper(stream, PEA_NO)
     action = next(p for p in reading.positions if p.mint == ACTION)
-    assert (action.price_source, action.value_eur_cents) == ("traderepublic", 3077)
-    assert reading.unpriced_count == 0
+    assert (action.price_source, action.value_eur_cents) == ("buy_in", 12450)
+    assert reading.unpriced_count == 1
+
+
+def test_network_error_fails_the_reading():
+    stream, _, _ = fake_stream(pea_script() | {("ticker", f"{ACTION}.LSX"): BROKEN})
+    with pytest.raises(TRError) as err:
+        read_wrapper(stream, PEA_NO)
+    assert err.value.code == "NETWORK"
+
+
+@pytest.mark.parametrize("field, value, lsx", [("netSize", "1e30", True), ("netSize", HUGE, True),
+                                               ("averageBuyIn", HUGE, False)])
+def test_oversized_numbers_skip_the_position(caplog, field, value, lsx):
+    portfolio = fixture("portfolio_pea.json")
+    portfolio["categories"][0]["positions"][1][field] = value
+    script = pea_script() | {("compactPortfolioByType", PEA_NO): portfolio}
+    if not lsx:
+        script[("ticker", f"{ACTION}.LSX")] = Refused("FORBIDDEN")
+    stream, _, _ = fake_stream(script)
+    with caplog.at_level(logging.WARNING, logger="app.sources.traderepublic.holdings"):
+        reading = read_wrapper(stream, PEA_NO)
+    assert [p.mint for p in reading.positions] == [FONDS]
+    assert reading.total_eur_cents == 125005
+    assert "1 position(s) ignorée(s)" in caplog.text
 
 
 def test_no_cash_position_and_no_available_cash_request():
