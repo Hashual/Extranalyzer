@@ -230,6 +230,42 @@ The key is stored in the data volume (`/data/kraken.key`, mode 600), never writt
 displayed again. "Délier Kraken" deletes it; the account and its history stay in Épargne. The container must be
 able to reach `https://api.kraken.com` outbound. Scheduled refresh follows `SYNC_HOURS`.
 
+### Trade Republic (PEA and securities account)
+
+Optional: shows the value and positions of your Trade Republic PEA and securities account (compte-titres, CTO) in
+the "Bourse" (Stocks) section of the **Épargne** tab, read-only. **This uses Trade Republic's unofficial API: it may
+stop working without notice.**
+
+**Setup, from the interface:**
+
+1. In Extranalyzer, **Connexions** tab, "Trade Republic" section: enter your phone number (for example
+   `+33612345678`) and your 4-digit PIN, then click "Relier Trade Republic".
+2. Confirm the login in the Trade Republic app on your phone (a 6-digit code is asked for only if your account
+   uses an authenticator). The first reading starts as soon as the login is confirmed.
+
+The PIN is sent once to Trade Republic and never stored. What is stored is the session (Trade Republic cookies),
+the phone number and a device identifier, in the data volume (`/data/traderepublic.session`, mode 600): never
+written to the database, logged or displayed (only the last two digits of the number are shown). The session is
+renewed just before each reading; when Trade Republic refuses it, the section shows "Reconnexion nécessaire"
+(reconnection needed) and only the PIN is asked for again ("Se reconnecter"). "Se déconnecter" (Log out) deletes the file; the
+accounts and their history stay in Épargne. The container must be able to reach `https://api.traderepublic.com`
+and `wss://api.traderepublic.com` outbound.
+
+Scheduled refresh follows `SYNC_HOURS` (defaults to 12); the "Actualiser" (Refresh) buttons of the Connexions tab
+and of the Bourse section read the accounts on demand.
+
+- Prices are the last Lang & Schwarz (LSX) quotes, in euros. A position without an LSX price is valued at its
+  average buy-in price and marked "au prix d'achat" (at buy-in price).
+- Cash is not counted: the main account's cash is already tracked through Enable Banking, and the PEA cash is not
+  available through this API.
+- If Trade Republic rejects the application version ("mise à jour d'Extranalyzer nécessaire", update needed), the
+  values it checks (`APP_VERSION`, `USER_AGENT`, `PLATFORM`, `CONNECT_PAYLOAD`…) are grouped at the top of
+  `app/sources/traderepublic/client.py`.
+- Troubleshooting: `docker compose exec extranalyzer python -m app.sources.traderepublic.probe` runs a read-only
+  probe (phone number and PIN asked on the keyboard, confirmation on the phone) that prints only the shape of the
+  responses (key names, types, list lengths), never an amount, a quantity or an account number. `--duree` also
+  measures how long the session can still be renewed after pauses without any call.
+
 ### Troubleshooting
 
 - Connexions tab shows "non configurée" (not configured) even though `.env` is filled in: `docker compose logs`
