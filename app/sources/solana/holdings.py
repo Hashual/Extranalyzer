@@ -22,7 +22,7 @@ class NoEurRate(Exception):
 
 @dataclass(frozen=True)
 class Position:
-    kind: str  # 'sol' | 'token' | 'stake'
+    kind: str  # 'sol' | 'token' | 'stake' | 'security' | 'cash'
     amount: Decimal
     mint: str | None = None
     symbol: str | None = None
