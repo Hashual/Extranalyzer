@@ -44,6 +44,8 @@ from app.sources.enablebanking.runtime import BankRuntime
 from app.sources.scheduler import Scheduler
 from app.sources.kraken.runtime import KrakenRuntime
 from app.sources.solana.runtime import SolanaRuntime
+from app.sources.traderepublic.client import HttpTransport, WsConnector, urllib_http, websockets_connector
+from app.sources.traderepublic.runtime import TradeRepublicRuntime
 from app.store.db import connect, transactional
 from app.tabs import ENABLED_TABS, load_tabs
 from app.web_json import delete_report_to_json, mask_numbers, report_to_json
@@ -166,6 +168,7 @@ class MatchingMailSync(MailSyncThread):
 def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
                bank_transport: Transport = urllib_transport,
                solana_transport: Transport = urllib_transport, kraken_transport: Transport = urllib_transport,
+               traderepublic_http: HttpTransport = urllib_http, traderepublic_ws: WsConnector = websockets_connector,
                start_mail_thread: bool = True,
                mail_connect=imaplib.IMAP4_SSL) -> FastAPI:
     tabs = load_tabs(ENABLED_TABS if enabled_tabs is None else enabled_tabs)
@@ -205,10 +208,15 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
     kraken = KrakenRuntime(read, write, transport=kraken_transport, key_file=settings.data_dir / "kraken.key")
     kraken_scheduler = (Scheduler(kraken.scheduled_tick, settings.sync_hours * 3600, name="synchro-kraken")
                         if settings.sync_hours > 0 else None)
+    traderepublic = TradeRepublicRuntime(read, write, http=traderepublic_http, connector=traderepublic_ws,
+                                         session_file=settings.data_dir / "traderepublic.session")
+    traderepublic_scheduler = (Scheduler(traderepublic.scheduled_tick, settings.sync_hours * 3600,
+                                         name="synchro-traderepublic") if settings.sync_hours > 0 else None)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        schedulers = [s for s in (scheduler, solana_scheduler, kraken_scheduler) if s is not None]
+        schedulers = [s for s in (scheduler, solana_scheduler, kraken_scheduler, traderepublic_scheduler)
+                      if s is not None]
         for task in schedulers:
             task.start()
         try:
@@ -244,6 +252,7 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
     app.state.bank = bank
     app.state.solana = solana
     app.state.kraken = kraken
+    app.state.traderepublic = traderepublic
 
     def api_guard(request: Request) -> JSONResponse | None:
         """Refus éventuel d'une requête /api avant routage (CSRF, session, taille du dépôt)."""
