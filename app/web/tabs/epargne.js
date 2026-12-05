@@ -15,6 +15,10 @@ const PCT = new Intl.NumberFormat("fr-FR", { style: "percent", maximumFractionDi
 let allocationView = "by_place";        // choix de l'anneau, gardé d'un rafraîchissement à l'autre
 let flowsOpen = false;                  // section « Mouvements de la période » dépliée ou non
 let openWallet = null;                  // portefeuille ou compte boursier dont les positions sont dépliées (id)
+let marketNotice = null;                // échec du bouton « Actualiser » de la Bourse, affiché après le rechargement
+
+const TR_API = "/tabs/banque/traderepublic";
+const TR_UNLINKED = "Trade Republic n'est pas relié ou la session a expiré : ";
 
 /** Portefeuille crypto ou compte boursier : les deux sont des portefeuilles côté serveur (même détail). */
 const isWallet = (p) => p.kind === "wallet" || p.kind === "market";
@@ -247,6 +251,50 @@ function walletInfo(p) {
     p.gap !== null ? el("span", {}, " · écart ", signedGap(p.gap)) : null);
 }
 
+/** « Trade Republic n'est pas relié ou la session a expiré : voir l'onglet Connexions », avec le lien. */
+function unlinkedNote(ctx) {
+  return [TR_UNLINKED, el("button", { type: "button", className: "link", text: "voir l'onglet Connexions",
+    on: { click: () => ctx.navigate("banque") } })];
+}
+
+/** Petit bouton « Actualiser » de la Bourse : même actualisation que l'onglet Connexions, puis rechargement (ses
+ * routes sont celles de l'onglet Connexions, d'où sa présence seulement quand cet onglet est activé). */
+function marketRefresh(ctx) {
+  const error = el("span", { className: "error", attrs: { role: "alert" } });
+  const button = el("button", { type: "button", className: "small", text: "Actualiser" });
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    error.replaceChildren();
+    try {
+      const r = await ctx.api.post(`${TR_API}/refresh`, {});
+      if (r.errors) {        // relevés en échec : session expirée, ou autre erreur (message de l'état)
+        const state = await ctx.api.get(TR_API).catch(() => null);
+        marketNotice = state?.status === "expired" ? "unlinked"
+          : `Actualisation en échec : ${state?.message || "voir l'onglet Connexions"}`;
+      }
+      await ctx.refresh();
+    } catch (e) {
+      button.disabled = false;
+      if (e.status === 503) error.replaceChildren(...unlinkedNote(ctx));
+      else if (e.status === 409) error.textContent = "actualisation déjà en cours";
+      else error.textContent = e.message;
+    }
+  });
+  return el("span", { className: "row-actions" }, button, error);
+}
+
+function marketSection(markets, cards, toConnections, ctx) {
+  const notice = marketNotice;
+  marketNotice = null;
+  const linked = hasTab(ctx, "banque") && markets.some((p) => p.provider === "traderepublic");
+  return el("section", { className: "card" },
+    el("div", { className: "wallets-head" }, el("h2", { text: "Bourse" }), linked ? marketRefresh(ctx) : null),
+    notice ? el("p", { className: "error", attrs: { role: "alert" } },
+      ...(notice === "unlinked" ? unlinkedNote(ctx) : [notice])) : null,
+    markets.length ? cards(markets)
+      : el("p", { className: "muted" }, "Aucun compte boursier relié. ", toConnections("Relier un compte")));
+}
+
 /** Livrets, portefeuilles crypto et comptes boursiers côte à côte, chacun dans son bloc. */
 function placesBlocks(d, ctx) {
   const livrets = d.places.filter((p) => p.kind === "savings");
@@ -260,8 +308,7 @@ function placesBlocks(d, ctx) {
       : emptyNote("Aucun livret : déposez ses relevés PDF avec « Déposer des relevés ».")),
     section("Crypto", wallets.length ? cards(wallets)
       : el("p", { className: "muted" }, "Aucun portefeuille suivi. ", toConnections("Ajouter un portefeuille"))),
-    section("Bourse", markets.length ? cards(markets)
-      : el("p", { className: "muted" }, "Aucun compte boursier relié. ", toConnections("Relier un compte"))));
+    marketSection(markets, cards, toConnections, ctx));
 }
 
 const BALANCE_ORIGINS = {
