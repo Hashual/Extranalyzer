@@ -1247,6 +1247,9 @@
 
     & td { white-space: nowrap; }
     & .token-name { display: block; font-size: 0.8rem; }
+    & .position-part td:first-child { padding-inline-start: 1.5rem; }   /* détail d'un actif regroupé */
+    & button.link[aria-expanded]::after { content: " ▸" / ""; }
+    & button.link[aria-expanded="true"]::after { content: " ▾" / ""; }
   }
 
   /* Onglet Épargne : tableau de bord */
