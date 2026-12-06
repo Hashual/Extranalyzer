@@ -111,10 +111,26 @@ function krakenPositions(wallet) {
         el("span", { className: "muted", text: p.kind === "stake" ? "en staking" : "disponible" }))))));
 }
 
+/** Titres d'un compte Trade Republic (PEA, compte-titres) : nom et ISIN, quantité, cours, valeur. Pas de « Masquer ». */
+function securitiesPositions(wallet) {
+  const ranked = wallet.positions.toSorted((a, b) =>
+    (a.value_eur === null) - (b.value_eur === null) || Number(b.value_eur || 0) - Number(a.value_eur || 0));
+  const title = (p) => (p.kind === "cash" ? p.name || "Espèces"
+    : el("span", {}, p.name || p.symbol || p.mint || "?",
+      p.mint ? el("small", { className: "muted token-name", text: p.mint }) : null));
+  const remark = (p) => (p.kind === "cash" ? "espèces" : p.price_source === "buy_in" ? "au prix d'achat" : "");
+  return el("div", { className: "table-wrap scroll-x" },
+    el("table", { className: "data-table wallet-table" }, head(["Titre", "Quantité", "Cours", "Valeur", ""]),
+      el("tbody", {}, ranked.map((p) => row(title(p),
+        p.kind === "cash" ? "—" : quantityText(p), p.kind === "cash" ? "—" : priceText(p), valueText(p),
+        el("span", { className: "muted", text: remark(p) }))))));
+}
+
 /** Détail des positions d'un portefeuille (avec « Masquer » et « Nommer ») : affiché dans l'onglet Épargne. */
 export function positionsBlock(wallet, ctx) {
   if (!wallet.positions.length) return emptyNote("Aucune position relevée pour l'instant : actualisez.");
   if (wallet.provider === "kraken") return krakenPositions(wallet);
+  if (wallet.provider === "traderepublic") return securitiesPositions(wallet);
   const visible = wallet.positions.filter((p) => !p.hidden);
   const hidden = wallet.positions.filter((p) => p.hidden);
   const tokens = visible.filter((p) => p.kind === "token");

@@ -1,5 +1,5 @@
-// Onglet « Épargne » : tableau de bord des avoirs (livrets + portefeuilles crypto), répartition, évolution,
-// cartes par endroit ; les flux de la période (versements, retraits, net) sont dans une section repliable.
+// Onglet « Épargne » : tableau de bord des avoirs (livrets, portefeuilles crypto, comptes boursiers), répartition,
+// évolution, cartes par endroit ; les flux de la période (versements, retraits, net) sont dans une section repliable.
 // Les avoirs passent par money(…, "balance") et les flux par money(…, "savings") : tout suit le masquage.
 import { cssVar, mountChart, palette } from "../charts.js";
 import { amount, confirmDialog, el, emptyNote, formatDate, formatMonth, hasTab, money, promptDialog,
@@ -14,11 +14,19 @@ const PCT = new Intl.NumberFormat("fr-FR", { style: "percent", maximumFractionDi
 
 let allocationView = "by_place";        // choix de l'anneau, gardé d'un rafraîchissement à l'autre
 let flowsOpen = false;                  // section « Mouvements de la période » dépliée ou non
-let openWallet = null;                  // portefeuille dont le détail des positions est déplié (id)
+let openWallet = null;                  // portefeuille ou compte boursier dont les positions sont dépliées (id)
+let marketNotice = null;                // échec du bouton « Actualiser » de la Bourse, affiché après le rechargement
 
-/** Détail des positions du portefeuille déplié (masquer un jeton, nommer un validateur). */
+const TR_API = "/tabs/banque/traderepublic";
+const TR_UNLINKED = "Trade Republic n'est pas relié ou la session a expiré : ";
+const TR_EXPIRED = "session expirée : reconnectez Trade Republic";     // last_error d'un compte à la session expirée
+
+/** Portefeuille crypto ou compte boursier : les deux sont des portefeuilles côté serveur (même détail). */
+const isWallet = (p) => p.kind === "wallet" || p.kind === "market";
+
+/** Détail des positions du portefeuille déplié (masquer un jeton, nommer un validateur ; titres en Bourse). */
 async function walletDetail(ctx, places) {
-  const place = places.find((p) => p.kind === "wallet" && p.id === openWallet);
+  const place = places.find((p) => isWallet(p) && p.id === openWallet);
   if (!place) {
     openWallet = null;
     return null;
@@ -71,16 +79,19 @@ function signedGap(value) {
 }
 
 function dashboardTiles(d) {
-  const { total, savings, crypto } = d;
+  const { total, savings, crypto, market } = d;
   const partial = total.change_scope === "partial";
   const known = d.places.filter((p) => p.value !== null);
   const excludedPlaces = known.filter((p) => p.change === null);
-  const cryptoOnlyExcluded = excludedPlaces.length > 0 && excludedPlaces.every((p) => p.kind === "wallet")
-    && !known.some((p) => p.kind === "wallet" && p.change !== null);
-  const since = crypto.tracked_since ? ` depuis le ${formatDate(crypto.tracked_since)}` : "";
-  const scope = crypto.tracked_since && cryptoOnlyExcluded ? ` (livrets seuls, crypto suivie${since})`
+  // Variation des seuls livrets : crypto et Bourse, suivies depuis peu, n'ont pas de valeur au début de la période.
+  const trackedOnlyExcluded = excludedPlaces.length > 0 && excludedPlaces.every(isWallet)
+    && !known.some((p) => isWallet(p) && p.change !== null);
+  const followed = [["wallet", "crypto", crypto.tracked_since], ["market", "Bourse", market.tracked_since]]
+    .filter(([kind, , since]) => since && excludedPlaces.some((p) => p.kind === kind))
+    .map(([, name, since]) => `${name} suivie depuis le ${formatDate(since)}`);
+  const scope = trackedOnlyExcluded && followed.length ? ` (livrets seuls, ${followed.join(", ")})`
     : " (sur une partie des comptes)";
-  const unknownPlaces = savings.unknown_count + crypto.unread_count;
+  const unknownPlaces = savings.unknown_count + crypto.unread_count + market.unread_count;
   const totalHint = unknownPlaces ? note(`hors ${unknownPlaces} endroit(s) sans valeur`, "tile-note") : null;
   const totalChange = variationNote(total.change, partial ? scope : " sur la période");
 
@@ -89,6 +100,10 @@ function dashboardTiles(d) {
   const cryptoNotes = [note(`${crypto.count} portefeuille(s)`),
     crypto.unread_count ? note(`hors ${crypto.unread_count} sans relevé`, "tile-note") : null,
     crypto.unpriced_count ? note(`hors ${crypto.unpriced_count} position(s) sans prix`, "tile-note") : null];
+  const marketNotes = [note(`${market.count} compte(s)`),
+    market.unread_count ? note(`hors ${market.unread_count} sans relevé`, "tile-note") : null,
+    market.unpriced_count
+      ? note(`${market.unpriced_count} position(s) valorisée(s) au prix d'achat`, "tile-note") : null];
 
   // Portefeuilles à valeur connue mais sans versé comparable (pas de catégorie d'épargne) : hors comparaison.
   const excluded = d.places.filter((p) => p.kind === "wallet" && p.value !== null && p.deposited === null).length;
@@ -105,6 +120,7 @@ function dashboardTiles(d) {
     tile("Épargne totale", total.value === null ? "—" : money(total.value, "balance"), totalChange, totalHint),
     tile("Livrets", savings.value === null ? "—" : money(savings.value, "balance"), ...savingsNotes),
     tile("Crypto", crypto.value === null ? "—" : money(crypto.value, "balance"), ...cryptoNotes),
+    tile("Bourse", market.value === null ? "—" : money(market.value, "balance"), ...marketNotes),
     tile("Versé → valeur", comparison, gapNote));
 }
 
@@ -161,7 +177,8 @@ function allocationCard(d) {
 function evolutionCard(d) {
   const host = el("div", { className: "chart" });
   const card = section("Évolution", host);
-  const hasData = d.series.some((p) => p.savings !== null || p.crypto !== null);
+  const hasMarket = d.series.some((p) => p.market !== null);
+  const hasData = hasMarket || d.series.some((p) => p.savings !== null || p.crypto !== null);
   if (d.series.length < 2 || !hasData) {
     host.replaceChildren(emptyNote("Pas encore assez de relevés pour tracer une courbe."));
   } else {
@@ -175,7 +192,9 @@ function evolutionCard(d) {
         type: "line",
         data: { labels: d.series.map((p) => dayMonth(p.date, multiYear)),
           datasets: [layer("Livrets", "savings", cssVar("--chart-1"), "origin"),
-            layer("Crypto", "crypto", cssVar("--chart-2"), "-1")] },
+            layer("Crypto", "crypto", cssVar("--chart-2"), "-1"),
+            // « stack » : remplit jusqu'à la couche visible en dessous, même sans crypto (couche vide).
+            hasMarket ? layer("Bourse", "market", cssVar("--chart-3"), "stack") : null].filter(Boolean) },
         options: {
           interaction: { mode: "index", intersect: false },
           scales: { y: { stacked: true, beginAtZero: true, ticks: { callback: (v) => money(v, "balance") } } },
@@ -189,12 +208,16 @@ function evolutionCard(d) {
   if (d.crypto.tracked_since) {
     card.append(el("p", { className: "muted", text: `Crypto suivie depuis le ${formatDate(d.crypto.tracked_since)}.` }));
   }
+  if (d.market.tracked_since) {
+    card.append(el("p", { className: "muted", text: `Bourse suivie depuis le ${formatDate(d.market.tracked_since)}.` }));
+  }
   return card;
 }
 
-/** Carte d'un livret ou d'un portefeuille : même structure (nom, valeur, variation, ligne d'info, actions). */
+/** Carte d'un livret, d'un portefeuille ou d'un compte boursier : même structure (nom, valeur, variation, ligne
+ * d'info, actions). */
 function placeCard(p, ctx) {
-  const wallet = p.kind === "wallet";
+  const wallet = isWallet(p);
   const canDetail = wallet && hasTab(ctx, "banque");
   const open = wallet && openWallet === p.id;
   const toggleDetail = () => { openWallet = open ? null : p.id; ctx.refresh(); };
@@ -214,33 +237,100 @@ function placeCard(p, ctx) {
         : { title: "Voir la catégorie" } },
     ...lines)
     : el("div", { className: "place-card" }, ...lines);
+  // Session expirée : lien vers l'onglet Connexions, hors de la carte (un bouton ne peut pas en contenir un autre).
+  const reconnect = p.kind === "market" && p.last_error === TR_EXPIRED && hasTab(ctx, "banque")
+    ? el("button", { type: "button", className: "link", text: "Se reconnecter (onglet Connexions)",
+      on: { click: () => ctx.navigate("banque") } })
+    : null;
   const actions = wallet
     ? el("div", { className: "place-actions" }, canDetail
       ? el("button", { type: "button", className: "link", text: open ? "Masquer les positions" : "Voir les positions",
         on: { click: toggleDetail } })
-      : null)
+      : null, reconnect)
     : balanceActions(p, ctx);
   return el("div", { className: "place-wrap" }, card, actions);
 }
 
+/** "2026-12-05T09:00:00+00:00" → « 05/12/2026 10:00 » (heure locale). */
+function dateTime(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+}
+
+/** Compte boursier : date de la dernière actualisation, ou son échec (texte, jamais du HTML). */
+function marketInfo(p) {
+  if (p.last_error) {
+    return el("span", { className: "error place-info", text: `dernière actualisation en échec : ${p.last_error}` });
+  }
+  return el("span", { className: "muted place-info",
+    text: p.last_sync_at ? `actualisé le ${dateTime(p.last_sync_at)}` : "pas encore actualisé" });
+}
+
 function walletInfo(p) {
+  if (p.kind === "market") return marketInfo(p);
   if (p.deposited === null) return el("span", { className: "muted place-info", text: "versé inconnu" });
   return el("span", { className: "place-info" }, `Versé ${money(p.deposited, "balance")}`,
     p.gap !== null ? el("span", {}, " · écart ", signedGap(p.gap)) : null);
 }
 
-/** Livrets et portefeuilles crypto côte à côte, chacun dans son bloc. */
+/** « Trade Republic n'est pas relié ou la session a expiré : voir l'onglet Connexions », avec le lien. */
+function unlinkedNote(ctx) {
+  return [TR_UNLINKED, el("button", { type: "button", className: "link", text: "voir l'onglet Connexions",
+    on: { click: () => ctx.navigate("banque") } })];
+}
+
+/** Petit bouton « Actualiser » de la Bourse : même actualisation que l'onglet Connexions, puis rechargement (ses
+ * routes sont celles de l'onglet Connexions, d'où sa présence seulement quand cet onglet est activé). */
+function marketRefresh(ctx) {
+  const error = el("span", { className: "error", attrs: { role: "alert" } });
+  const button = el("button", { type: "button", className: "small", text: "Actualiser" });
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    error.replaceChildren();
+    try {
+      const r = await ctx.api.post(`${TR_API}/refresh`, {});
+      if (r.errors) {        // relevés en échec : session expirée, ou autre erreur (message de l'état)
+        const state = await ctx.api.get(TR_API).catch(() => null);
+        marketNotice = state?.status === "expired" ? "unlinked"
+          : `Actualisation en échec : ${state?.message || "voir l'onglet Connexions"}`;
+      }
+      await ctx.refresh();
+    } catch (e) {
+      button.disabled = false;
+      if (e.status === 503) error.replaceChildren(...unlinkedNote(ctx));
+      else if (e.status === 409) error.textContent = "actualisation déjà en cours";
+      else error.textContent = e.message;
+    }
+  });
+  return el("span", { className: "row-actions" }, button, error);
+}
+
+function marketSection(markets, cards, toConnections, ctx) {
+  const notice = marketNotice;
+  marketNotice = null;
+  const linked = hasTab(ctx, "banque") && markets.some((p) => p.provider === "traderepublic");
+  return el("section", { className: "card" },
+    el("div", { className: "wallets-head" }, el("h2", { text: "Bourse" }), linked ? marketRefresh(ctx) : null),
+    notice ? el("p", { className: "error", attrs: { role: "alert" } },
+      ...(notice === "unlinked" ? unlinkedNote(ctx) : [notice])) : null,
+    markets.length ? cards(markets)
+      : el("p", { className: "muted" }, "Aucun compte boursier relié. ", toConnections("Relier un compte")));
+}
+
+/** Livrets, portefeuilles crypto et comptes boursiers côte à côte, chacun dans son bloc. */
 function placesBlocks(d, ctx) {
   const livrets = d.places.filter((p) => p.kind === "savings");
   const wallets = d.places.filter((p) => p.kind === "wallet");
+  const markets = d.places.filter((p) => p.kind === "market");
   const cards = (list) => el("div", { className: "place-cards" }, list.map((p) => placeCard(p, ctx)));
+  const toConnections = (text) => (hasTab(ctx, "banque")
+    ? el("button", { type: "button", className: "link", text, on: { click: () => ctx.navigate("banque") } }) : null);
   return el("div", { className: "grid-2 places-cols" },
     section("Livrets", livrets.length ? cards(livrets)
       : emptyNote("Aucun livret : déposez ses relevés PDF avec « Déposer des relevés ».")),
     section("Crypto", wallets.length ? cards(wallets)
-      : el("p", { className: "muted" }, "Aucun portefeuille suivi. ", hasTab(ctx, "banque")
-        ? el("button", { type: "button", className: "link", text: "Ajouter un portefeuille",
-          on: { click: () => ctx.navigate("banque") } }) : null)));
+      : el("p", { className: "muted" }, "Aucun portefeuille suivi. ", toConnections("Ajouter un portefeuille"))),
+    marketSection(markets, cards, toConnections, ctx));
 }
 
 const BALANCE_ORIGINS = {
@@ -442,7 +532,7 @@ function flowsSection(ctx) {
 
 function welcome(ctx) {
   return section("Bienvenue dans Épargne",
-    el("p", { text: "Rien à afficher pour l'instant : aucun livret ni portefeuille crypto n'est suivi." }),
+    el("p", { text: "Rien à afficher pour l'instant : aucun livret, portefeuille crypto ni compte boursier n'est suivi." }),
     el("ul", {},
       el("li", {}, "Suivez un portefeuille Solana : ",
         hasTab(ctx, "banque")

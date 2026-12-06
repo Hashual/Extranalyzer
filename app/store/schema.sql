@@ -297,6 +297,40 @@ CREATE TABLE budget_targets (
 );
 -- fin v13
 
-PRAGMA user_version = 13;
+-- v14 : fournisseur Trade Republic et genres de position boursière (reconstruction des tables)
+CREATE TABLE wallets_new (
+    id INTEGER PRIMARY KEY,
+    address TEXT UNIQUE NOT NULL,
+    label TEXT NOT NULL,
+    savings_category_id INTEGER NULL REFERENCES categories(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    last_sync_at TEXT,
+    last_error TEXT,
+    provider TEXT NOT NULL DEFAULT 'solana' CHECK(provider IN ('solana','kraken','traderepublic'))
+);
+INSERT INTO wallets_new(id, address, label, savings_category_id, created_at, last_sync_at, last_error, provider)
+    SELECT id, address, label, savings_category_id, created_at, last_sync_at, last_error, provider FROM wallets;
+DROP TABLE wallets;
+ALTER TABLE wallets_new RENAME TO wallets;
+CREATE TABLE wallet_positions_new (
+    id INTEGER PRIMARY KEY,
+    snapshot_id INTEGER NOT NULL REFERENCES wallet_snapshots(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('sol','token','stake','security','cash')),
+    mint TEXT, symbol TEXT, name TEXT,
+    amount TEXT NOT NULL, decimals INTEGER,
+    price_eur TEXT, price_source TEXT, value_eur_cents INTEGER,
+    stake_account TEXT, vote_account TEXT,
+    stake_state TEXT CHECK(stake_state IN ('activating','active','deactivating','inactive'))
+);
+INSERT INTO wallet_positions_new(id, snapshot_id, kind, mint, symbol, name, amount, decimals, price_eur,
+                                 price_source, value_eur_cents, stake_account, vote_account, stake_state)
+    SELECT id, snapshot_id, kind, mint, symbol, name, amount, decimals, price_eur,
+           price_source, value_eur_cents, stake_account, vote_account, stake_state FROM wallet_positions;
+DROP TABLE wallet_positions;
+ALTER TABLE wallet_positions_new RENAME TO wallet_positions;
+CREATE INDEX idx_wallet_positions_snapshot ON wallet_positions(snapshot_id);
+-- fin v14
+
+PRAGMA user_version = 14;
 
 COMMIT;

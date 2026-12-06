@@ -1,0 +1,15 @@
+{
+  "categories": [
+    {
+      "categoryType": "stocksAndETFs",
+      "positions": [
+        {"isin": "ZZFICTIF0003", "averageBuyIn": "55.20", "netSize": "0.731", "virtualSize": "0.731",
+         "status": "ACTIVE", "instrumentType": "fund", "name": "Tracker Fictif Europe", "derivativeInfo": null,
+         "bondInfo": null, "imageId": "logos/ZZFICTIF0003/v1"},
+        {"isin": "ZZFICTIF0001", "averageBuyIn": "90.00", "netSize": "2", "virtualSize": "2",
+         "status": "ACTIVE", "instrumentType": "fund", "name": "Fonds Fictif Monde", "derivativeInfo": null,
+         "bondInfo": null, "imageId": "logos/ZZFICTIF0001/v1"}
+      ]
+    }
+  ]
+}

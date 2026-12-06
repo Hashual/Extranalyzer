@@ -1,0 +1,10 @@
+{
+  "bid": {"time": 1700000000000, "price": "99.990", "size": 500},
+  "ask": {"time": 1700000000000, "price": "100.010", "size": 500},
+  "last": {"time": 1700000000000, "price": "100.004", "size": 10},
+  "pre": {"time": 1699913600000, "price": "98.500", "size": 0},
+  "open": {"time": 1699999200000, "price": "99.000", "size": 0},
+  "qualityId": "realtime",
+  "leverage": null,
+  "delta": null
+}

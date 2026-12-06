@@ -6,7 +6,7 @@ from typing import TypeVar
 
 T = TypeVar("T")
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 BUSY_TIMEOUT_S = 30     # une écriture d'onglet attend la fin d'une ré-analyse au lieu d'échouer
 
 _MIGRATE_2_TO_3 = """
@@ -283,6 +283,64 @@ PRAGMA user_version = 13;
 COMMIT;
 """
 
+# 13 -> 14 : fournisseur Trade Republic et positions boursières. SQLite ne modifie pas un CHECK : on
+# reconstruit les tables. À lancer clés étrangères désactivées (sinon DROP TABLE wallets supprimerait
+# en cascade tous les relevés) ; wallet_snapshots n'est pas touchée, sa référence suit le nom « wallets ».
+_MIGRATE_13_TO_14 = """
+BEGIN;
+CREATE TABLE wallets_new (
+    id INTEGER PRIMARY KEY,
+    address TEXT UNIQUE NOT NULL,
+    label TEXT NOT NULL,
+    savings_category_id INTEGER NULL REFERENCES categories(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    last_sync_at TEXT,
+    last_error TEXT,
+    provider TEXT NOT NULL DEFAULT 'solana' CHECK(provider IN ('solana','kraken','traderepublic'))
+);
+INSERT INTO wallets_new(id, address, label, savings_category_id, created_at, last_sync_at, last_error, provider)
+    SELECT id, address, label, savings_category_id, created_at, last_sync_at, last_error, provider FROM wallets;
+DROP TABLE wallets;
+ALTER TABLE wallets_new RENAME TO wallets;
+CREATE TABLE wallet_positions_new (
+    id INTEGER PRIMARY KEY,
+    snapshot_id INTEGER NOT NULL REFERENCES wallet_snapshots(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('sol','token','stake','security','cash')),
+    mint TEXT, symbol TEXT, name TEXT,
+    amount TEXT NOT NULL, decimals INTEGER,
+    price_eur TEXT, price_source TEXT, value_eur_cents INTEGER,
+    stake_account TEXT, vote_account TEXT,
+    stake_state TEXT CHECK(stake_state IN ('activating','active','deactivating','inactive'))
+);
+INSERT INTO wallet_positions_new(id, snapshot_id, kind, mint, symbol, name, amount, decimals, price_eur,
+                                 price_source, value_eur_cents, stake_account, vote_account, stake_state)
+    SELECT id, snapshot_id, kind, mint, symbol, name, amount, decimals, price_eur,
+           price_source, value_eur_cents, stake_account, vote_account, stake_state FROM wallet_positions;
+DROP TABLE wallet_positions;
+ALTER TABLE wallet_positions_new RENAME TO wallet_positions;
+CREATE INDEX idx_wallet_positions_snapshot ON wallet_positions(snapshot_id);
+PRAGMA user_version = 14;
+"""
+
+
+def _migrate_13_to_14(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA foreign_keys=OFF")     # sans effet dans une transaction : donc avant le script
+    try:
+        if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 0:
+            raise RuntimeError("migration 13 -> 14 : impossible de désactiver les clés étrangères")
+        conn.executescript(_MIGRATE_13_TO_14)   # transaction laissée ouverte, validée après contrôle
+        orphelines = 0
+        for table in ("wallets", "wallet_snapshots", "wallet_positions"):
+            orphelines += len(conn.execute(f"PRAGMA foreign_key_check({table})").fetchall())
+        if orphelines:
+            conn.rollback()
+            raise RuntimeError(f"migration 13 -> 14 : {orphelines} référence(s) orpheline(s) dans les portefeuilles")
+        conn.commit()
+    finally:
+        if conn.in_transaction:
+            conn.rollback()
+        conn.execute("PRAGMA foreign_keys=ON")
+
 
 def connect(path: Path, *, check_same_thread: bool = True) -> sqlite3.Connection:
     """Ouvre la base ; crée le schéma si user_version vaut 0, migre une base plus ancienne.
@@ -337,6 +395,9 @@ def connect(path: Path, *, check_same_thread: bool = True) -> sqlite3.Connection
             version = 12
         if version == 12:   # 12 -> 13 : objectifs de budget
             conn.executescript(_MIGRATE_12_TO_13)
+            version = 13
+        if version == 13:   # 13 -> 14 : fournisseur Trade Republic
+            _migrate_13_to_14(conn)
     except Exception:
         if conn.in_transaction:
             conn.rollback()

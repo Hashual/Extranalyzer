@@ -39,10 +39,10 @@ def _tx(conn, account_id, day, cents, source="pdf", mirror_of=None):
                         (account_id, f"k{_n[0]}", day, cents, source, mirror_of)).lastrowid
 
 
-def _wallet(conn, label="W", category_id=None):
+def _wallet(conn, label="W", category_id=None, provider="solana"):
     _n[0] += 1
-    return conn.execute("INSERT INTO wallets(address, label, savings_category_id, created_at) "
-                        "VALUES (?, ?, ?, '2026-01-01')", (f"addr{_n[0]}", label, category_id)).lastrowid
+    return conn.execute("INSERT INTO wallets(address, label, savings_category_id, created_at, provider) "
+                        "VALUES (?, ?, ?, '2026-01-01', ?)", (f"addr{_n[0]}", label, category_id, provider)).lastrowid
 
 
 def _snap(conn, wallet_id, taken_at, cents, status="ok", unpriced=0):
@@ -563,3 +563,123 @@ def test_by_asset_follows_crypto_categories(conn):
 
 def test_crypto_categories_empty_without_wallets(conn):
     assert _categories(conn) == []
+
+
+# --- Bourse (Trade Republic) : à part de la crypto ----------------------------------------------------------
+
+ISIN = "XF0000000001"           # ISIN fictif
+
+
+def _market_wallet(conn, account="pea", label="Trade Republic PEA"):
+    return conn.execute("INSERT INTO wallets(address, label, provider, created_at) "
+                        "VALUES (?, ?, 'traderepublic', '2026-01-01')", (f"traderepublic:{account}", label)).lastrowid
+
+
+def _security(conn, snap, cents, isin=ISIN, source="traderepublic", name="Titre fictif"):
+    conn.execute("INSERT INTO wallet_positions(snapshot_id, kind, mint, symbol, name, amount, price_eur, price_source,"
+                 " value_eur_cents) VALUES (?, 'security', ?, 'FICT', ?, '2', ?, ?, ?)",
+                 (snap, isin, name, str(cents / 200), source, cents))
+
+
+def _cash(conn, snap, cents):
+    conn.execute("INSERT INTO wallet_positions(snapshot_id, kind, mint, name, amount, price_eur, price_source,"
+                 " value_eur_cents) VALUES (?, 'cash', 'EUR', 'Espèces', ?, '1', 'traderepublic', ?)",
+                 (snap, str(cents / 100), cents))
+
+
+def _kraken_and_pea(conn):
+    k = _wallet(conn, "Kraken", provider="kraken")
+    s = _snap(conn, k, "2026-02-01T08:00:00+00:00", 7_000)
+    _pos(conn, s, "token", 7_000, mint="BTC", symbol="BTC")
+    t = _market_wallet(conn)
+    s = _snap(conn, t, "2026-02-02T08:00:00+00:00", 25_000)
+    _security(conn, s, 20_000)
+    _cash(conn, s, 5_000)
+    return k, t
+
+
+def test_market_wallets_are_not_crypto(conn):
+    _kraken_and_pea(conn)
+    _market_wallet(conn, "cto", "Trade Republic CTO")                 # pas encore relevé
+    d = h.dashboard(conn, Period(date(2026, 2, 1), date(2026, 2, 28)), date(2026, 3, 1))
+    c = d["crypto"]
+    assert c["value"] == 7_000 and c["count"] == 1 and c["unread_count"] == 0
+    assert c["tracked_since"] == date(2026, 2, 1)
+    assert d["market"] == {"value": 25_000, "count": 2, "unread_count": 1, "unpriced_count": 0,
+                           "tracked_since": date(2026, 2, 2)}
+    assert d["total"]["value"] == 32_000
+    kinds = {p["name"]: p["kind"] for p in d["places"]}
+    assert kinds == {"Kraken": "wallet", "Trade Republic PEA": "market", "Trade Republic CTO": "market"}
+    pea = next(p for p in d["places"] if p["name"] == "Trade Republic PEA")
+    assert pea["value"] == 25_000 and pea["provider"] == "traderepublic"
+    assert pea["deposited"] is None and pea["gap"] is None
+    assert h.crypto_tracked_since(conn) == date(2026, 2, 1)
+    assert h.market_tracked_since(conn) == date(2026, 2, 2)
+
+
+def test_market_places_expose_last_refresh_and_its_error(conn):
+    _, pea = _kraken_and_pea(conn)
+    cto = _market_wallet(conn, "cto", "Trade Republic CTO")
+    conn.execute("UPDATE wallets SET last_sync_at = '2026-02-02T08:00:00+00:00' WHERE id = ?", (pea,))
+    conn.execute("UPDATE wallets SET last_error = 'session expirée : reconnectez Trade Republic' WHERE id = ?", (cto,))
+    d = h.dashboard(conn, Period(date(2026, 2, 1), date(2026, 2, 28)), date(2026, 3, 1))
+    by_name = {p["name"]: p for p in d["places"]}
+    assert by_name["Trade Republic PEA"]["last_sync_at"] == "2026-02-02T08:00:00+00:00"
+    assert by_name["Trade Republic PEA"]["last_error"] is None
+    assert by_name["Trade Republic CTO"]["last_sync_at"] is None
+    assert by_name["Trade Republic CTO"]["last_error"] == "session expirée : reconnectez Trade Republic"
+
+
+def test_market_block_without_market_wallet(conn):
+    w = _wallet(conn)
+    _snap(conn, w, "2026-02-01T08:00:00+00:00", 1_000)
+    assert h.market_tracked_since(conn) is None
+    d = h.dashboard(conn, Period(date(2026, 2, 1), date(2026, 2, 28)), date(2026, 3, 1))
+    assert d["market"] == {"value": None, "count": 0, "unread_count": 0, "unpriced_count": 0, "tracked_since": None}
+    assert "Bourse" not in [p["name"] for p in d["allocation"]["by_asset"]]
+
+
+def test_crypto_tracked_since_ignores_market_snapshots(conn):
+    t = _market_wallet(conn)
+    _snap(conn, t, "2026-01-15T08:00:00+00:00", 1_000)
+    assert h.crypto_tracked_since(conn) is None
+    w = _wallet(conn)
+    _snap(conn, w, "2026-02-01T08:00:00+00:00", 1_000)
+    assert h.crypto_tracked_since(conn) == date(2026, 2, 1)
+    assert h.market_tracked_since(conn) == date(2026, 1, 15)
+
+
+def test_market_positions_stay_out_of_crypto_categories(conn):
+    _kraken_and_pea(conn)
+    d = h.dashboard(conn, Period(date(2026, 2, 1), date(2026, 2, 28)), date(2026, 3, 1))
+    assert {c["key"] for c in d["crypto_categories"]} == {"BTC"}
+    assert all(m["key"] not in (ISIN, "EUR") for c in d["crypto_categories"] for m in c["members"])
+    assert {"name": "Bourse", "value": 25_000} in d["allocation"]["by_asset"]
+    assert {"name": "BTC", "value": 7_000} in d["allocation"]["by_asset"]
+    assert sum(p["value"] for p in d["allocation"]["by_asset"]) == d["total"]["value"]
+
+
+def test_series_has_market_line_from_its_own_start(conn):
+    w = _wallet(conn)
+    _snap(conn, w, "2026-06-02T08:00:00+00:00", 500)
+    t = _market_wallet(conn)
+    _snap(conn, t, "2026-06-05T08:00:00+00:00", 9_000)
+    points = h.series(conn, date(2026, 6, 1), date(2026, 6, 10))
+    assert all(p.keys() == {"date", "savings", "crypto", "market"} for p in points)
+    assert points[0]["crypto"] is None and points[0]["market"] is None
+    assert points[1]["crypto"] == 500 and points[1]["market"] is None       # Bourse pas encore suivie
+    assert points[3]["market"] is None
+    assert points[4]["market"] == 9_000 and points[4]["crypto"] == 500      # la Bourse n'entre pas dans la crypto
+    assert points[-1]["market"] == 9_000
+
+
+def test_market_unpriced_counts_buy_in_positions(conn):
+    t = _market_wallet(conn)
+    s = _snap(conn, t, "2026-02-01T08:00:00+00:00", 13_000, unpriced=1)
+    _security(conn, s, 10_000)
+    _security(conn, s, 3_000, isin="XF0000000002", source="buy_in")      # sans cours : valorisée au prix d'achat
+    conn.execute("INSERT INTO hidden_mints(mint) VALUES (?)", (ISIN,))   # « Masquer » ne vise que les jetons Solana
+    d = h.dashboard(conn, Period(date(2026, 2, 1), date(2026, 2, 28)), date(2026, 3, 1))
+    assert d["market"]["unpriced_count"] == 1 and d["market"]["value"] == 13_000
+    assert d["crypto"]["unpriced_count"] == 0 and d["crypto"]["value"] is None
+    assert next(p for p in d["places"] if p["kind"] == "market")["value"] == 13_000
