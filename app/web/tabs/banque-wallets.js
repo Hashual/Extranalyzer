@@ -99,16 +99,52 @@ function tokenRow(p, hidden, ctx) {
   return row(label, quantityText(p), priceText(p), valueText(p), hideButton(p, hidden, ctx));
 }
 
-/** Avoirs d'un compte Kraken : actif, quantité, prix, valeur, disponible ou placé (staking, Earn). */
+const placement = (p) => (p.kind === "stake" ? "en staking" : "disponible");
+
+/** Une ligne par actif : quantité et valeur totales. Un actif à la fois disponible et placé s'ouvre d'un clic sur
+ *  le détail (combien en staking, combien disponible). */
+function assetRows(parts) {
+  const [first] = parts;
+  const total = { ...first,
+    amount: String(parts.reduce((sum, p) => sum + Number(p.amount), 0)),
+    value_eur: parts.every((p) => p.value_eur === null) ? null
+      : String(parts.reduce((sum, p) => sum + Number(p.value_eur || 0), 0)) };
+  const label = el("span", {}, first.symbol || "?",
+    first.name ? el("small", { className: "muted token-name", text: first.name }) : null);
+  if (parts.length === 1) {
+    return [row(label, quantityText(first), priceText(first), valueText(first),
+      el("span", { className: "muted", text: placement(first) }))];
+  }
+  const details = parts.toSorted((a, b) => (b.kind === "stake") - (a.kind === "stake")).map((p) => {
+    const line = row(el("span", { className: "muted", text: placement(p) }), quantityText(p), "", valueText(p), null);
+    line.className = "position-part";
+    line.hidden = true;
+    return line;
+  });
+  const toggle = el("button", { type: "button", className: "link", text: "staking et disponible",
+    attrs: { "aria-expanded": "false", title: "Voir la répartition" } });
+  toggle.addEventListener("click", () => {
+    const open = toggle.getAttribute("aria-expanded") !== "true";
+    toggle.setAttribute("aria-expanded", String(open));
+    details.forEach((line) => { line.hidden = !open; });
+  });
+  return [row(label, quantityText(total), priceText(first), valueText(total), toggle), ...details];
+}
+
+/** Avoirs d'un compte Kraken, regroupés par actif (même clé `mint`) : actif, quantité, prix, valeur, placement. */
 function krakenPositions(wallet) {
-  const ranked = wallet.positions.toSorted((a, b) =>
-    (a.value_eur === null) - (b.value_eur === null) || Number(b.value_eur || 0) - Number(a.value_eur || 0));
+  const groups = new Map();
+  for (const p of wallet.positions) {
+    const key = p.mint || p.symbol || "?";
+    groups.set(key, [...(groups.get(key) || []), p]);
+  }
+  const value = (parts) => (parts.every((p) => p.value_eur === null) ? null
+    : parts.reduce((sum, p) => sum + Number(p.value_eur || 0), 0));
+  const ranked = [...groups.values()].toSorted((a, b) =>
+    (value(a) === null) - (value(b) === null) || (value(b) || 0) - (value(a) || 0));
   return el("div", { className: "table-wrap scroll-x" },
     el("table", { className: "data-table wallet-table" }, head(["Actif", "Quantité", "Prix", "Valeur", ""]),
-      el("tbody", {}, ranked.map((p) => row(
-        el("span", {}, p.symbol || "?", p.name ? el("small", { className: "muted token-name", text: p.name }) : null),
-        quantityText(p), priceText(p), valueText(p),
-        el("span", { className: "muted", text: p.kind === "stake" ? "en staking" : "disponible" }))))));
+      el("tbody", {}, ranked.flatMap(assetRows))));
 }
 
 /** Titres d'un compte Trade Republic (PEA, compte-titres) : nom et ISIN, quantité, cours, valeur. Pas de « Masquer ». */

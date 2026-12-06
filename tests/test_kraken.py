@@ -156,6 +156,29 @@ def test_earn_allocation_not_counted_twice_with_balance_suffix():
     assert by == {("stake", "SOL"): Decimal(3), ("stake", "DOT"): Decimal(10)}
 
 
+def test_spot_mirroring_earn_allocation_is_counted_once():
+    """Kraken montre parfois le même placement deux fois : sans suffixe dans Balance (TAO) et dans Earn/Allocations.
+    Même actif, même quantité : une seule position, placée."""
+    fake = _kraken({"SOL": "4.0", "XXBT": "0.5"}).on("Allocations", _earn(_allocation("SOL", "4.0"),
+                                                                          _allocation("BTC", "0.25")))
+    reading = read_account(_client(fake))
+    by = {(p.kind, p.symbol): p.amount for p in reading.positions}
+    assert by == {("stake", "SOL"): Decimal(4), ("token", "BTC"): Decimal("0.5"), ("stake", "BTC"): Decimal("0.25")}
+    assert reading.total_eur_cents == 60_000 + 3_000_000 + 1_500_000
+
+
+def test_flexible_bonded_and_variant_placements_are_counted_once():
+    """Forme d'un vrai compte : Earn flexible resté dans le solde (DOT, BTC), staking lié présent des deux côtés
+    (DOT.B), variante absente d'Assets (SOL03.S, le staking SOL), BTC rémunéré présent seulement dans Earn."""
+    fake = _kraken({"DOT": "5", "DOT.B": "20", "SOL03.S": "4.403", "XXBT": "0.1"}).on("Allocations", _earn(
+        _allocation("DOT", "5"), _allocation("DOT", "20"), _allocation("SOL", "4.403"),
+        _allocation("BTC", "0.1"), _allocation("BTC", "0.05")))
+    by = {(p.kind, p.symbol): p for p in read_account(_client(fake)).positions}
+    assert {k: p.amount for k, p in by.items()} == {
+        ("stake", "DOT"): Decimal(25), ("stake", "SOL"): Decimal("4.403"), ("stake", "BTC"): Decimal("0.15")}
+    assert by[("stake", "SOL")].mint == SOL_MINT and by[("stake", "SOL")].value_eur_cents == 66_045
+
+
 def test_earn_allocations_only_account_is_read():
     fake = _kraken({"ZEUR": "0"}).on("Allocations", _earn(_allocation("SOL", "2")))
     (position,) = read_account(_client(fake)).positions

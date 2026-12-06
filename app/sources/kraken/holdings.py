@@ -1,14 +1,18 @@
 """Lecture des soldes Kraken en positions valorisées en euros, au format des portefeuilles Solana.
 
-- Codes d'actif Kraken normalisés : XXBT → BTC, ZEUR → EUR, SOL.S → SOL placé (staking ou Earn).
-- Placements Earn : Balance ne montre pas les fonds placés dans Earn (staking SOL, BTC rémunéré…), lus dans
-  Earn/Allocations. Pour un même actif, le montant placé est le plus grand des deux sources, jamais leur somme (un
-  ancien placement peut figurer des deux côtés, ex. SOL.S).
+- Codes d'actif Kraken normalisés : XXBT → BTC, ZEUR → EUR, SOL.S → SOL placé (staking ou Earn), SOL03.S
+  (variante absente d'Assets) → SOL placé.
+- Placements Earn, lus dans Earn/Allocations (une ligne par stratégie), recoupés avec Balance actif par actif :
+  - une stratégie de même quantité que le solde sans suffixe est l'Earn flexible, dont les fonds restent dans ce
+    solde (ex. TAO, une part d'AVAX) : comptée une fois, comme placée ;
+  - les autres stratégies et les soldes suffixés (.B, .S) montrent souvent les mêmes fonds (AVAX.B, SOL03.S), mais
+    pas toujours (un BTC rémunéré n'est que dans Earn) : on garde le plus grand des deux, jamais leur somme.
 - Clé d'actif (`mint`) : l'adresse Solana de la même crypto quand elle est connue (le SOL de Kraken et celui des
   portefeuilles font une seule part dans la répartition), sinon le symbole (`BTC`, `EUR`).
 - Prix : paire en euros, sinon paire en dollars convertie par le cours EUR/USD. Aucun prix n'est inventé : une
   position sans paire reste sans valeur et est comptée dans `unpriced_count`.
 """
+import re
 from decimal import Decimal
 
 from app.importer.amounts import to_cents
@@ -28,6 +32,7 @@ KNOWN_MINTS = {
     "JUP": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
     "BONK": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
 }
+VARIANT = re.compile(r"([A-Z]{2,}?)\d{2}")        # variante de placement : SOL03 (staking SOL)
 FIAT_NAMES = {"EUR": "Euro (espèces)", "USD": "Dollar (espèces)"}
 
 
@@ -98,25 +103,49 @@ def _base_code(native: str, assets: dict[str, dict]) -> str:
     return native
 
 
+def _variant_base(base: str, assets: dict[str, dict]) -> str:
+    """Code d'une variante de placement absente d'Assets ramené à son actif : 'SOL03' (de SOL03.S) → 'SOL'."""
+    if base in assets:
+        return base
+    match = VARIANT.fullmatch(base)
+    return _base_code(match.group(1), assets) if match else base
+
+
 def read_account(client: KrakenClient, hidden_mints: frozenset[str] = frozenset()) -> WalletReading:
-    balances: dict[tuple[str, bool], Decimal] = {}
+    raw_balances: list[tuple[str, bool, Decimal]] = []
     for code, raw in client.balance().items():
         amount = _decimal(raw)
         base, earn = split_code(code)
         if amount is None or amount <= 0 or base in IGNORED:
             continue
-        balances[(base, earn)] = balances.get((base, earn), Decimal(0)) + amount
+        raw_balances.append((base, earn, amount))
     allocations = _earn_allocations(client)
-    if not balances and not allocations:
+    if not raw_balances and not allocations:
         return WalletReading(positions=[], total_eur_cents=0, unpriced_count=0)
 
     assets = client.assets()
-    placed: dict[str, Decimal] = {}
+    spot: dict[str, Decimal] = {}
+    suffixed: dict[str, Decimal] = {}
+    for base, earn, amount in raw_balances:
+        side = suffixed if earn else spot
+        base = _variant_base(base, assets)
+        side[base] = side.get(base, Decimal(0)) + amount
+    strategies: dict[str, list[Decimal]] = {}
     for native, amount in allocations:
         base = RAW_ALIASES.get(_base_code(native, assets), _base_code(native, assets))
-        placed[base] = placed.get(base, Decimal(0)) + amount
-    for base, amount in placed.items():
-        balances[(base, True)] = max(balances.get((base, True), Decimal(0)), amount)
+        strategies.setdefault(base, []).append(amount)
+
+    balances: dict[tuple[str, bool], Decimal] = {}
+    for base in spot.keys() | suffixed.keys() | strategies.keys():
+        available, others = spot.get(base, Decimal(0)), list(strategies.get(base, []))
+        flexible = Decimal(0)
+        if available in others:              # Earn flexible : les fonds restent dans le solde disponible
+            others.remove(available)
+            flexible, available = available, Decimal(0)
+        placed = flexible + max(suffixed.get(base, Decimal(0)), sum(others, Decimal(0)))
+        for earn, amount in ((False, available), (True, placed)):
+            if amount > 0:
+                balances[(base, earn)] = amount
 
     index = _pair_index(client.asset_pairs())
     bases = {b for b, _ in balances} - {EUR}
