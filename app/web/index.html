@@ -11,8 +11,11 @@
 </head>
 <body>
   <section id="login" class="login" hidden>
-    <form id="login-form" class="login-card">
+    <form id="login-form" name="login" class="login-card" method="post" action="/api/login">
       <h1>Extranalyzer</h1>
+      <!-- Identifiant fixe : sans lui, les gestionnaires de mots de passe (Bitwarden…) ignorent le formulaire. -->
+      <label for="username">Identifiant</label>
+      <input id="username" name="username" type="text" autocomplete="username" value="extranalyzer" readonly>
       <label for="password">Mot de passe</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required>
       <button type="submit">Se connecter</button>
