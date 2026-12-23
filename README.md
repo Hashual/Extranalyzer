@@ -9,16 +9,22 @@ the image: they are uploaded through the web interface and live only in the `dat
 
 ## Docker image
 
-- Multi-stage build on `python:3.12-alpine`; the `build` stage only accepts binary wheels
-  (`--only-binary=:all:`), with no compilation. The final image contains no pip cache or build tools, runs
-  as an unprivileged user (uid 10001) and uses a read-only root filesystem.
+- Multi-stage build on `python:3.12-alpine`; only binary wheels are accepted (`--only-binary=:all:`), with no
+  compilation. The final image contains no pip or build tools, runs as an unprivileged user (uid 10001) and
+  uses a read-only root filesystem.
+- Two layers: the system and the dependencies, which rarely change, then the application code (under 2 MB).
+  An application update therefore only makes the Pi download the second one.
+- Dead weight is removed: Pillow and pypdfium2 (pdfplumber only needs them to draw pages), Asian character
+  tables and unused parts of the standard library. `tests/test_constraints.py` checks that reading a PDF does
+  not need them.
+- `TZ` defaults to `Europe/Paris` ("today" follows French time); override it under `environment` if needed.
 - Minimal build context (`.dockerignore` as an allowlist: only `app/`, `pyproject.toml` and
   `constraints.txt`).
-- Pinned dependencies: the `build` stage installs the exact versions from `constraints.txt` (see
+- Pinned dependencies: the build installs the exact versions from `constraints.txt` (see
   "Pinned dependencies"), so two builds of the same commit produce the same packages.
-- Image size: about 122 MB on arm64 (see "Measured sizes").
-- Fallback: if a dependency had no `musllinux` wheel for aarch64, switch both `FROM` lines in the
-  `Dockerfile` to `python:3.12-slim` (not needed so far).
+- Image size: about 71 MB on arm64 (see "Measured sizes").
+- Fallback: if a dependency had no `musllinux` wheel for aarch64, switch the `python:3.12-alpine` lines in
+  the `Dockerfile` to `python:3.12-slim` and adapt the `adduser` and `HEALTHCHECK` commands (not needed so far).
 
 ## Building and installing the image
 
@@ -378,9 +384,8 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"
 
 ## Pinned dependencies
 
-`constraints.txt` pins the exact version of every package in the image: build tools (`setuptools`,
-`wheel`), the dependencies from `pyproject.toml` and all their transitive dependencies. The `Dockerfile`
-applies it (`-c constraints.txt`); `pyproject.toml` keeps unversioned dependencies for local development.
+`constraints.txt` pins the exact version of every package in the image: the dependencies from `pyproject.toml`
+and all their transitive dependencies. The `Dockerfile` applies it (`-c`); `pyproject.toml` keeps unversioned dependencies for local development.
 `tests/test_constraints.py` checks that nothing is missing and that the `Dockerfile` uses it.
 
 Every version must exist as a wheel for linux/arm64 musl (`python:3.12-alpine`), otherwise the build
@@ -393,7 +398,7 @@ fails (`--only-binary=:all:`). To update:
    needed: some packages, such as `pydantic_core`, only publish `musllinux_1_1`):
 
    ```bash
-   .venv/Scripts/python -m pip install --dry-run --ignore-installed --target .tmp-check -c constraints.txt --only-binary=:all: --platform musllinux_1_2_aarch64 --platform musllinux_1_1_aarch64 --python-version 3.12 --implementation cp --abi cp312 setuptools wheel fastapi uvicorn python-multipart pdfplumber itsdangerous
+   .venv/Scripts/python -m pip install --dry-run --ignore-installed --target .tmp-check -c constraints.txt --only-binary=:all: --platform musllinux_1_2_aarch64 --platform musllinux_1_1_aarch64 --python-version 3.12 --implementation cp --abi cp312 fastapi uvicorn python-multipart pdfplumber itsdangerous websockets
    ```
 
    The "Would install" list must match the versions in `constraints.txt` exactly.
@@ -405,7 +410,7 @@ Measured with `docker image ls extranalyzer`:
 
 | Platform     | Image size |
 |--------------|------------|
-| linux/arm64  | 122 MB     |
-| linux/amd64  | 117 MB     |
+| linux/arm64  | 71 MB      |
+| linux/amd64  | 68 MB      |
 
-Idle memory (container started, one statement imported): about 48 MB.
+Idle memory (container started, one statement and two receipts imported): about 60 MB.

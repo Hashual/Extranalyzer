@@ -1,11 +1,8 @@
-# Versions exactes des dépendances de l'image Docker (étape `build` du Dockerfile : `pip ... -c constraints.txt`).
+# Versions exactes des dépendances de l'image Docker (`pip ... -c constraints.txt` dans le Dockerfile).
 # Chaque paquet doit exister en wheel pour linux/arm64 musl (python:3.12-alpine) ; cf. README,
 # « Dépendances figées » pour la vérification et la mise à jour.
 #
-# Outils de build
-setuptools==80.9.0
-wheel==0.45.1
-# Dépendances d'exécution (pyproject.toml) et leurs dépendances transitives
+# Dépendances (pyproject.toml) et leurs dépendances transitives
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.16.0
