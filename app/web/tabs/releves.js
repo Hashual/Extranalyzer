@@ -1,6 +1,7 @@
 // Onglet « Relevés » : relevés importés, statut de réconciliation de chaque section, conflits à trancher,
 // suppression d'un relevé et ré-analyse de tous les relevés (routes du cœur /sections/{id}/resolve,
 // DELETE /documents/{id} et /reanalyse).
+import { icon } from "../icons.js";
 import { confirmDialog, el, emptyNote, formatDate, money, section } from "../ui.js";
 
 export const id = "releves";
@@ -69,16 +70,16 @@ function sectionsTable(doc, ctx) {
   const body = el("tbody", {}, doc.sections.map((s) => {
     const error = el("p", { className: "error cell-error", attrs: { role: "alert" } });
     return el("tr", {},
-      el("td", { text: account(s) }),
+      el("td", { className: "account", text: account(s) }),
       el("td", { className: "date", text: formatDate(s.statement_date) }),
-      el("td", {}, el("span", { className: `status ${s.status}`, text: STATUS[s.status] || s.status })),
+      el("td", { className: "state" }, el("span", { className: `status ${s.status}`, text: STATUS[s.status] || s.status })),
       el("td", { className: "num", text: String(s.tx_count) }),
-      el("td", {},
+      el("td", { className: "note" },
         el("span", { text: sectionNote(s) }),
         s.status === "conflict" ? conflictActions(s, ctx, error) : null,
         error));
   }));
-  return el("div", { className: "table-wrap scroll-x" }, el("table", { className: "data-table" }, head, body));
+  return el("div", { className: "table-wrap" }, el("table", { className: "data-table statement-table" }, head, body));
 }
 
 function plural(n, one, many) {
@@ -125,13 +126,23 @@ function deleteAction(doc, ctx) {
   return el("div", { className: "row-actions" }, button, error);
 }
 
+const URGENCY = ["conflict", "error", "superseded", "ok"];     // l'état d'un relevé est celui de sa section la plus urgente
+
+/** Fiche repliée d'un relevé : date, fichier, nombre d'opérations et état ; ouverte s'il demande une action. */
 function documentCard(doc, ctx) {
   const dated = doc.statement_date ? `Relevé du ${formatDate(doc.statement_date)}` : "Relevé sans date";
-  const imported = doc.imported_at ? ` · importé le ${formatDate(doc.imported_at.slice(0, 10))}` : "";
-  return section(doc.filename || `Document ${doc.id}`,
-    el("p", { className: "muted", text: dated + imported }),
+  const imported = doc.imported_at ? `Importé le ${formatDate(doc.imported_at.slice(0, 10))}` : "";
+  const count = doc.sections.reduce((n, s) => n + s.tx_count, 0);
+  const status = URGENCY.find((key) => doc.sections.some((s) => s.status === key)) || "error";
+  return el("details", { className: "card statement", open: !["ok", "superseded"].includes(status) },
+    el("summary", {},
+      el("span", { className: "statement-title" }, el("strong", { text: dated }),
+        el("span", { className: "muted small",
+          text: `${plural(count, "opération", "opérations")} · ${doc.filename || `Document ${doc.id}`}` })),
+      el("span", { className: `status ${status}`, text: doc.sections.length ? STATUS[status] : "Illisible" })),
     doc.sections.length ? sectionsTable(doc, ctx) : emptyNote("Aucune section reconnue."),
-    deleteAction(doc, ctx));
+    el("div", { className: "statement-foot" }, el("span", { className: "muted small", text: imported }),
+      deleteAction(doc, ctx)));
 }
 
 function reportsCard(reports, documents) {
@@ -157,7 +168,9 @@ function reportsCard(reports, documents) {
 }
 
 function toolbar(ctx) {
-  const button = el("button", { type: "button", text: "Ré-analyser tous les relevés" });
+  const upload = el("button", { type: "button", className: "primary button-icon",
+    on: { click: () => document.getElementById("upload-input").click() } }, icon("upload"), "Déposer un relevé");
+  const button = el("button", { type: "button", text: "Tout ré-analyser", title: "Relire tous les relevés conservés" });
   const status = el("p", { className: "muted", attrs: { role: "status" } });
   button.addEventListener("click", async () => {
     if (!(await confirmDialog("Relire tous les relevés conservés avec le parseur actuel ?", { confirmLabel: "Ré-analyser" }))) return;
@@ -173,7 +186,7 @@ function toolbar(ctx) {
       button.disabled = false;
     }
   });
-  return el("div", { className: "filters" }, button, status);
+  return el("div", { className: "filters" }, upload, button, status);
 }
 
 export async function render(container, ctx) {

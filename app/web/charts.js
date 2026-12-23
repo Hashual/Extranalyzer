@@ -9,16 +9,48 @@ export function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-/** `n` couleurs de série, en boucle sur --chart-1 … --chart-8. */
+export const SERIES = 8;      // couleurs distinctes disponibles (--chart-1 … --chart-8)
+
+/** `n` couleurs de série, dans l'ordre fixe de la palette ; au-delà de huit, le gris « Autres », jamais une reprise. */
 export function palette(n) {
-  const base = Array.from({ length: 8 }, (_, i) => cssVar(`--chart-${i + 1}`));
-  return Array.from({ length: n }, (_, i) => base[i % base.length]);
+  return Array.from({ length: n }, (_, i) => cssVar(i < SERIES ? `--chart-${i + 1}` : "--chart-other"));
 }
 
+/** Hachures (canevas) : distingue « À classer » des catégories sans dépenser une couleur de la palette. */
+export function hatch() {
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 6;
+  const pen = tile.getContext("2d");
+  pen.fillStyle = cssVar("--surface");
+  pen.fillRect(0, 0, 6, 6);
+  pen.strokeStyle = cssVar("--muted");
+  pen.lineWidth = 1.5;
+  for (const x of [-3, 3, 9]) {
+    pen.beginPath();
+    pen.moveTo(x - 3, 9);
+    pen.lineTo(x + 9, -3);
+    pen.stroke();
+  }
+  return pen.createPattern(tile, "repeat");
+}
+
+/** Réglages communs à tous les graphiques : couleurs du thème, grille discrète, légende et infobulle compactes. */
 function applyTheme() {
-  Chart.defaults.color = cssVar("--muted");
-  Chart.defaults.borderColor = cssVar("--border");
-  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  const d = Chart.defaults;
+  d.color = cssVar("--muted");
+  d.borderColor = cssVar("--border");
+  d.font.family = getComputedStyle(document.body).fontFamily;
+  d.font.size = 12;
+  d.set("scales.category", { grid: { display: false }, ticks: { maxRotation: 0, autoSkipPadding: 6 } });
+  d.set("scales.linear", { border: { display: false }, ticks: { maxTicksLimit: 6 } });
+  d.set("datasets.bar", { maxBarThickness: 36, borderRadius: 3 });
+  d.set("datasets.line", { borderWidth: 2, pointRadius: 2, pointHoverRadius: 5 });
+  d.set("plugins.legend", { labels: { usePointStyle: true, pointStyle: "rectRounded", boxHeight: 8, padding: 12 } });
+  d.set("plugins.tooltip", {
+    backgroundColor: cssVar("--surface"), titleColor: cssVar("--text"), bodyColor: cssVar("--text"),
+    footerColor: cssVar("--muted"), borderColor: cssVar("--border"), borderWidth: 1, padding: 10, cornerRadius: 8,
+    usePointStyle: true, boxPadding: 4,
+  });
 }
 
 function releaseDetached() {

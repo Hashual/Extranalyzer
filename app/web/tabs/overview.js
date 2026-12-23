@@ -1,44 +1,80 @@
-// Onglet « Vue d'ensemble » : tuiles de totaux, répartition des dépenses, évolution mensuelle,
-// plus grosses hausses et dépenses récurrentes.
-import { cssVar, mountChart, palette } from "../charts.js";
-import { isMasked } from "../privacy.js";
-import { el, emptyNote, formatMonth, hasTab, money, percent, scopeParams, section, setFill, signedMoney } from "../ui.js";
+// Onglet « Vue d'ensemble » : tuiles de totaux (avec leur tendance sur un an), dépenses par catégorie (anneau et
+// barres), évolution mensuelle, plus grosses hausses, prochaines échéances.
+import { cssVar, hatch, mountChart, palette, SERIES } from "../charts.js";
+import { periodLabel } from "../period.js";
+import { isMasked, MASK } from "../privacy.js";
+import { svgEl } from "../svg.js";
+import { el, emptyNote, formatDate, hasTab, money, moneyRound, monthLabels, percent, scopeParams, section, setFill,
+  signedMoney } from "../ui.js";
 
 export const id = "overview";
 export const title = "Vue d'ensemble";
 
-// sens : +1 si une hausse est une bonne nouvelle, −1 si c'est une mauvaise.
+const UNCLASSIFIED = "À classer";
+const OTHERS = "Autres";
+const PERCENT = new Intl.NumberFormat("fr-FR", { style: "percent", maximumFractionDigits: 0 });
+/** Part d'un total ; une petite dépense affiche « < 1 % », pas « 0 % ». */
+const share = (ratio) => (ratio > 0 && ratio < 0.01 ? "< 1 %" : PERCENT.format(ratio));
+const VIEW_KEY = "extranalyzer.overview.chart";
+
+// sens : +1 si une hausse est une bonne nouvelle, −1 si c'est une mauvaise. `trend` : champ de la série mensuelle.
 const TILES = [
   // Les débits à classer comptent dans les Dépenses ; les crédits à classer restent hors des Revenus.
   { key: "expenses", label: "Dépenses", kind: "expense", sense: -1, unclassified: "unclassified_debits",
-    note: (x) => `dont ${money(x, "expense")} à classer` },
+    trend: (m) => Number(m.expenses), note: (x) => `dont ${money(x, "expense")} à classer` },
   { key: "income", label: "Revenus", kind: "income", sense: 1, unclassified: "unclassified_credits",
-    note: (x) => `+ ${money(x, "income")} de crédits à classer` },
-  { key: "savings_net", label: "Épargne", kind: "savings", sense: 1 },
-  { key: "balance", label: "Solde de la période", kind: "balance", sense: 1 },
+    trend: (m) => Number(m.income), note: (x) => `+ ${money(x, "income")} de crédits à classer` },
+  { key: "savings_net", label: "Épargne", kind: "savings", sense: 1, trend: (m) => Number(m.savings_net) },
+  { key: "balance", label: "Solde", kind: "balance", sense: 1,
+    trend: (m) => Number(m.income) - Number(m.expenses) - Number(m.savings_net) },
 ];
 
-function variation(current, previous, sense, kind) {
-  const cur = Number(current);
-  const prev = Number(previous);
-  const delta = cur - prev;
-  const text = prev === 0 ? signedMoney(delta, kind)
-    : `${percent(delta / Math.abs(prev))} (${signedMoney(delta, kind)})`;
-  const tone = delta === 0 ? "" : delta * sense > 0 ? "good" : "bad";
-  return el("p", { className: `variation ${tone}`.trim(), text: `${text} vs comparaison` });
+/** Mini-barres d'un an (une par mois, le dernier mois appuyé) : la tendance derrière le chiffre, sans échelle. */
+function sparkline(values, label) {
+  const top = Math.max(...values, 0);
+  const bottom = Math.min(...values, 0);
+  if (values.length < 3 || top === bottom) return null;
+  const height = 24;
+  const y = (v) => ((top - v) / (top - bottom)) * height;
+  return svgEl("svg", { class: "spark", viewBox: `0 0 ${values.length * 5 - 2} ${height}`, role: "img",
+    "aria-label": label },
+  values.map((v, i) => svgEl("rect", { x: i * 5, width: 3, rx: 1, y: Math.min(y(v), y(0)),
+    height: Math.max(Math.abs(y(v) - y(0)), 0.75), class: i === values.length - 1 ? "last" : null })));
 }
 
-function tiles(data) {
+function variation(current, previous, sense, kind, reference) {
+  const delta = Number(current) - Number(previous);
+  const ratio = Number(previous) === 0 ? "" : `${percent(delta / Math.abs(Number(previous)))} · `;
+  // Montant masqué : ni pourcentage (il se recouperait) ni couleur (elle donnerait le sens).
+  const text = isMasked(kind) ? MASK : `${ratio}${signedMoney(delta, kind)}`;
+  const tone = isMasked(kind) || delta === 0 ? "" : delta * sense > 0 ? "good" : "bad";
+  return el("p", { className: `variation ${tone}`.trim(), text: `${text} vs ${reference}` });
+}
+
+function tiles(data, ctx) {
   return el("div", { className: "tiles" }, TILES.map((t) => {
+    const masked = isMasked(t.kind);
     const tile = el("div", { className: "tile" },
-      el("p", { className: "tile-label", text: t.label }),
+      el("div", { className: "tile-head" },
+        el("p", { className: "tile-label", text: t.label }),
+        masked ? null : sparkline(data.trend.map(t.trend), `${t.label} : tendance sur ${data.trend.length} mois`)),
       el("p", { className: "tile-value", text: money(data.totals[t.key], t.kind) }));
-    if (data.compare_totals) tile.append(variation(data.totals[t.key], data.compare_totals[t.key], t.sense, t.kind));
+    if (data.compare_totals) {
+      tile.append(variation(data.totals[t.key], data.compare_totals[t.key], t.sense, t.kind, periodLabel(ctx.compare)));
+    }
     if (t.unclassified && Number(data.totals[t.unclassified]) > 0) {
       tile.append(el("p", { className: "tile-note", text: t.note(data.totals[t.unclassified]) }));
     }
     return tile;
   }));
+}
+
+/** Une comparaison avec une période antérieure aux premiers relevés est partielle : le dire plutôt que d'afficher
+ *  « +300 % » sans explication. */
+function coverageNote(data, ctx) {
+  if (!ctx.compare || !data.data_from || ctx.compare.from >= data.data_from) return null;
+  return el("p", { className: "tile-note coverage-note",
+    text: `Comparaison partielle : les données commencent le ${formatDate(data.data_from)}.` });
 }
 
 /** Lien d'une catégorie (Catégories, ou Transactions « à classer ») ; null si l'onglet est désactivé. */
@@ -52,119 +88,209 @@ function categoryLink(ctx, category) {
 /** Montant affiché dans un graphique : jamais négatif (remboursements supérieurs aux dépenses). */
 const plotted = (value) => Math.max(Number(value), 0);
 
-/** Couleur stable par nom de catégorie (« À classer » en gris), partagée par les trois graphiques. */
-function colorMap(names) {
-  const colors = palette(names.length);
-  const map = new Map(names.map((name, i) => [name, colors[i]]));
-  map.set("À classer", cssVar("--muted"));
-  return (name) => map.get(name) || cssVar("--muted");
+/**
+ * Couleur d'une catégorie selon son rang sur toutes les données (la même d'une période à l'autre) : les premières ont
+ * leur couleur, les suivantes le gris « Autres », « À classer » des hachures.
+ */
+function colorScale(ranking) {
+  const colors = palette(SERIES);
+  const known = new Map(ranking.slice(0, SERIES).map((name, i) => [name, colors[i]]));
+  return { of: (name) => known.get(name) || cssVar("--chart-other"), has: (name) => known.has(name) };
 }
 
-function categoryBars(ctx, categories, colorOf) {
-  const max = Math.max(...categories.map((c) => plotted(c.amount)), 0);
-  return el("ul", { className: "bars" }, categories.map((c) => {
-    const fill = setFill(el("span", { className: "bar-fill" }), max > 0 ? plotted(c.amount) / max : 0, colorOf(c.name));
-    const open = categoryLink(ctx, c);
-    return el("li", {}, el("button", { type: "button", className: "bar-row-button", disabled: !open,
-                                       on: { click: () => open && open() } },
-      el("span", { className: "bar-name", text: c.name }),
-      el("span", { className: "bar-track" }, fill),
-      el("span", { className: "bar-amount", text: money(c.amount, "expense") })));
-  }));
+/** Parts de l'anneau : catégories à couleur propre, puis « Autres », puis « À classer ». */
+function slices(categories, scale) {
+  const main = categories.filter((c) => scale.has(c.name) && plotted(c.amount) > 0)
+    .map((c) => ({ name: c.name, value: plotted(c.amount), color: scale.of(c.name), category: c }));
+  const rest = categories.filter((c) => !scale.has(c.name) && c.name !== UNCLASSIFIED);
+  const others = rest.reduce((sum, c) => sum + plotted(c.amount), 0);
+  if (others > 0) main.push({ name: OTHERS, value: others, color: cssVar("--chart-other"), category: null });
+  const pending = categories.find((c) => c.name === UNCLASSIFIED);
+  if (pending && plotted(pending.amount) > 0) {
+    main.push({ name: UNCLASSIFIED, value: plotted(pending.amount), color: hatch(), category: pending });
+  }
+  return main;
 }
 
-function pieChart(ctx, host, categories, colorOf) {
-  const colors = categories.map((c) => colorOf(c.name));
+function donut(ctx, host, parts) {
   mountChart(host, {
     type: "doughnut",
     data: {
-      labels: categories.map((c) => c.name),
-      datasets: [{ data: categories.map((c) => plotted(c.amount)), backgroundColor: colors,
-                   borderColor: cssVar("--surface") }],
+      labels: parts.map((p) => p.name),
+      datasets: [{ data: parts.map((p) => p.value), backgroundColor: parts.map((p) => p.color),
+                   borderColor: cssVar("--surface"), borderWidth: 2 }],
     },
     options: {
+      cutout: "68%",
       plugins: {
-        legend: { position: "bottom" },
+        legend: { display: false },          // la liste voisine nomme chaque couleur
         tooltip: { callbacks: { label: (item) => `${item.label} : ${money(item.raw, "expense")}` } },
       },
       onClick: (_event, elements) => {
-        const open = elements.length ? categoryLink(ctx, categories[elements[0].index]) : null;
+        const category = elements.length ? parts[elements[0].index].category : null;
+        const open = category && categoryLink(ctx, category);
         if (open) open();
       },
     },
   });
 }
 
-function monthlyChart(host, monthly, colorOf) {
-  const names = [...new Set(monthly.flatMap((m) => Object.keys(m.by_category)))];
-  const datasets = names.map((name) => ({
-    type: "bar",
-    label: name,
-    data: monthly.map((m) => Number(m.by_category[name] || 0)),
-    backgroundColor: colorOf(name),
-    stack: "depenses",
-    order: 2,
-    kind: "expense",
+function categoryBars(ctx, categories, scale) {
+  const total = categories.reduce((sum, c) => sum + plotted(c.amount), 0);
+  const max = Math.max(...categories.map((c) => plotted(c.amount)), 0);
+  return el("ul", { className: "bars" }, categories.map((c) => {
+    const fill = setFill(el("span", { className: `bar-fill${c.name === UNCLASSIFIED ? " hatched" : ""}` }),
+      max > 0 ? plotted(c.amount) / max : 0, scale.of(c.name));
+    const open = categoryLink(ctx, c);
+    return el("li", {}, el("button", { type: "button", className: "bar-row-button", disabled: !open,
+                                       on: { click: () => open && open() } },
+      el("span", { className: "bar-name", text: c.name }),
+      el("span", { className: "bar-share muted",
+        text: total > 0 && !isMasked("expense") ? share(plotted(c.amount) / total) : "" }),
+      el("span", { className: "bar-amount", text: money(c.amount, "expense") }),
+      el("span", { className: "bar-track" }, fill)));
   }));
-  datasets.push({
-    type: "line",
-    label: "Épargne nette",
-    data: monthly.map((m) => Number(m.savings_net)),
-    borderColor: cssVar("--success"),
-    backgroundColor: cssVar("--success"),
-    order: 1,
-    kind: "savings",
-  });
+}
+
+function categoriesCard(ctx, data, scale) {
+  const heading = "Dépenses par catégorie";
+  if (!data.by_category.length) return { node: section(heading, emptyNote("Aucune dépense sur la période.")) };
+  const host = el("div", { className: "chart chart-donut" });
+  const node = section(heading, el("div", { className: "breakdown" },
+    el("div", { className: "donut-wrap" }, host,
+      el("p", { className: "donut-total" },
+        el("span", { className: "muted small", text: "Total" }),
+        el("strong", { text: money(data.totals.expenses, "expense") }))),
+    categoryBars(ctx, data.by_category, scale)));
+  return { node, draw: () => donut(ctx, host, slices(data.by_category, scale)) };
+}
+
+// --- Évolution mensuelle : revenus et dépenses, ou dépenses par catégorie ----------------------------
+
+function flowsChart(host, months) {
+  const bar = (label, key, kind, color) => ({ type: "bar", label, kind, order: 2, backgroundColor: cssVar(color),
+    data: months.map((m) => Number(m[key])) });
   mountChart(host, {
-    data: { labels: monthly.map((m) => formatMonth(m.month)), datasets },
-    options: {
-      // L'axe porte dépenses et épargne : il est masqué dès que l'un des deux l'est.
-      scales: { x: { stacked: true }, y: { stacked: true, ticks: {
-        callback: (v) => money(v, isMasked("savings") ? "savings" : "expense") } } },
-      plugins: {
-        legend: { position: "bottom" },
-        tooltip: { callbacks: { label: (item) => `${item.dataset.label} : ${money(item.raw, item.dataset.kind)}` } },
-      },
+    data: {
+      labels: monthLabels(months.map((m) => m.month)),
+      datasets: [
+        bar("Revenus", "income", "income", "--chart-3"),
+        bar("Dépenses", "expenses", "expense", "--chart-2"),
+        { type: "line", label: "Épargne", kind: "savings", order: 1, data: months.map((m) => Number(m.savings_net)),
+          borderColor: cssVar("--chart-1"), backgroundColor: cssVar("--chart-1") },
+      ],
     },
+    options: evolutionOptions(["income", "expense", "savings"], false),
   });
 }
 
-function simpleList(items, render, emptyText) {
-  if (!items.length) return emptyNote(emptyText);
-  return el("ul", { className: "plain-list" }, items.map(render));
+function stackedChart(host, months, scale) {
+  const names = new Set(months.flatMap((m) => Object.keys(m.by_category)));
+  const own = [...names].filter((n) => scale.has(n));
+  const rest = [...names].filter((n) => !scale.has(n) && n !== UNCLASSIFIED);
+  const series = (label, color, value) => ({ type: "bar", label, kind: "expense", stack: "depenses",
+    backgroundColor: color, borderColor: cssVar("--surface"), borderWidth: 1, data: months.map(value) });
+  const datasets = own.map((n) => series(n, scale.of(n), (m) => plotted(m.by_category[n] || 0)));
+  if (rest.length) {
+    datasets.push(series(OTHERS, cssVar("--chart-other"),
+      (m) => rest.reduce((sum, n) => sum + plotted(m.by_category[n] || 0), 0)));
+  }
+  if (names.has(UNCLASSIFIED)) {
+    datasets.push(series(UNCLASSIFIED, hatch(), (m) => plotted(m.by_category[UNCLASSIFIED] || 0)));
+  }
+  mountChart(host, { data: { labels: monthLabels(months.map((m) => m.month)), datasets },
+    options: evolutionOptions(["expense"], true) });
+}
+
+function evolutionOptions(kinds, stacked) {
+  // L'axe porte plusieurs types de montants : il est masqué dès que l'un d'eux l'est.
+  const axisKind = kinds.find((kind) => isMasked(kind)) || kinds[0];
+  return {
+    interaction: { mode: "index", intersect: false },
+    scales: { x: { stacked }, y: { stacked, ticks: { callback: (v) => moneyRound(v, axisKind) } } },
+    plugins: {
+      legend: { position: "bottom" },
+      tooltip: {
+        filter: (item) => item.raw !== 0,
+        callbacks: { label: (item) => `${item.dataset.label} : ${money(item.raw, item.dataset.kind)}` },
+      },
+    },
+  };
+}
+
+function evolutionCard(data, scale) {
+  const months = data.trend.length ? data.trend : data.monthly;
+  const host = el("div", { className: "chart chart-wide" });
+  const views = { flows: ["Revenus et dépenses", () => flowsChart(host, months)],
+    categories: ["Par catégorie", () => stackedChart(host, months, scale)] };
+  let view = "flows";
+  try { if (localStorage.getItem(VIEW_KEY) in views) view = localStorage.getItem(VIEW_KEY); } catch { /* bloqué */ }
+
+  const buttons = el("div", { className: "segmented", attrs: { role: "group", "aria-label": "Présentation" } },
+    Object.entries(views).map(([key, [label]]) => el("button", { type: "button", text: label, dataset: { view: key },
+      on: { click: () => {
+        view = key;
+        try { localStorage.setItem(VIEW_KEY, key); } catch { /* bloqué : choix valable pour cet affichage */ }
+        draw();
+      } } })));
+  function draw() {
+    for (const b of buttons.children) b.setAttribute("aria-pressed", String(b.dataset.view === view));
+    views[view][1]();
+  }
+  const node = el("section", { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { text: "Évolution mois par mois" }), buttons), host);
+  return { node, draw };
+}
+
+// --- Listes ------------------------------------------------------------------------------------------
+
+function increasesCard(data, ctx) {
+  const reference = ctx.compare ? periodLabel(ctx.compare) : "la période précédente";
+  return section("Plus grosses hausses", data.top_increases.length
+    ? el("ul", { className: "plain-list" }, data.top_increases.map((row) => el("li", {},
+      el("span", { text: row.name }),
+      el("span", { className: "amount neg", text: signedMoney(row.increase, "expense") }))))
+    : emptyNote(`Aucune hausse par rapport à ${reference}.`),
+  data.top_increases.length ? el("p", { className: "muted small", text: `Par rapport à ${reference}.` }) : null);
+}
+
+function recurringCard(data) {
+  return section("Dépenses récurrentes", data.recurring.length
+    ? el("ul", { className: "plain-list" }, data.recurring.map((row) => el("li", {},
+      el("span", { className: "label", text: row.label_norm, title: row.label_norm }),
+      el("span", { className: "amount", text: `${money(row.avg_amount, "expense")} / mois` }))))
+    : emptyNote("Aucune dépense récurrente détectée : il faut au moins trois mois de période."));
+}
+
+/** Aucune opération en base : dire par où commencer plutôt qu'afficher des zéros. */
+function welcome(ctx) {
+  return section("Bienvenue dans Extranalyzer",
+    el("p", { text: "Aucune opération pour l'instant. Deux façons de commencer :" }),
+    el("div", { className: "actions" },
+      el("button", { type: "button", className: "primary", text: "Déposer un relevé PDF",
+        on: { click: () => document.getElementById("upload-input").click() } }),
+      hasTab(ctx, "banque") ? el("button", { type: "button", text: "Connecter ma banque",
+        on: { click: () => ctx.navigate("banque") } }) : null));
 }
 
 export async function render(container, ctx) {
   const data = await ctx.api.get("/tabs/overview/summary", scopeParams(ctx));
+  if (data.data_from === null) {
+    container.replaceChildren(welcome(ctx));
+    return;
+  }
+  const scale = colorScale(data.category_rank);
+  const categories = categoriesCard(ctx, data, scale);
+  const evolution = evolutionCard(data, scale);
 
-  const pieHost = el("div", { className: "chart" });
-  const monthlyHost = el("div", { className: "chart chart-wide" });
-  const hasExpenses = data.by_category.length > 0;
-  const names = [...new Set([...data.by_category.map((c) => c.name),
-                             ...data.monthly.flatMap((m) => Object.keys(m.by_category))])];
-  const colorOf = colorMap(names);
+  container.replaceChildren(...[
+    tiles(data, ctx),
+    coverageNote(data, ctx),
+    categories.node,
+    evolution.node,
+    el("div", { className: "grid-2" }, increasesCard(data, ctx), recurringCard(data)),
+  ].filter(Boolean));
 
-  const increases = simpleList(data.top_increases, (row) => el("li", {},
-    el("span", { text: row.name }), el("span", { className: "amount neg", text: signedMoney(row.increase, "expense") })),
-  "Aucune hausse par rapport à la période " + (ctx.compare ? "de comparaison." : "précédente."));
-  const recurring = simpleList(data.recurring, (row) => el("li", {},
-    el("span", { className: "label", text: row.label_norm }),
-    el("span", { className: "muted", text: `${row.months.length} mois` }),
-    el("span", { className: "amount", text: `${money(row.avg_amount, "expense")} / mois` })),
-  "Aucune dépense récurrente détectée sur la période.");
-
-  container.replaceChildren(
-    tiles(data),
-    el("div", { className: "grid-2" },
-      section("Répartition des dépenses", hasExpenses ? pieHost : emptyNote("Aucune dépense sur la période.")),
-      section("Dépenses par catégorie", hasExpenses ? categoryBars(ctx, data.by_category, colorOf)
-        : emptyNote("Aucune dépense sur la période."))),
-    section("Évolution mois par mois", monthlyHost),
-    el("div", { className: "grid-2" },
-      section(ctx.compare ? "Plus grosses hausses (vs comparaison)" : "Plus grosses hausses (vs période précédente)",
-        increases),
-      section("Dépenses récurrentes", recurring)));
-
-  if (hasExpenses) pieChart(ctx, pieHost, data.by_category, colorOf);
-  monthlyChart(monthlyHost, data.monthly, colorOf);
+  categories.draw?.();
+  evolution.draw();
 }

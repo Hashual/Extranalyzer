@@ -143,4 +143,4 @@ def preview(body: PreviewBody, conn: Conn):
     return {"labels": labels, "total": len(counts), "tx_count": sum(counts.values())}
 
 
-TAB = Tab("regles", "Règles", 70, router)
+TAB = Tab("regles", "Règles", 70, router, group="reglages")

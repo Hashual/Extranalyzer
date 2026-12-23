@@ -311,7 +311,7 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
 
     @api.get("/tabs")
     def list_tabs():
-        return [{"id": t.id, "title": t.title, "order": t.order} for t in tabs]
+        return [{"id": t.id, "title": t.title, "order": t.order, "group": t.group} for t in tabs]
 
     @api.get("/meta")
     def meta(conn: Annotated[sqlite3.Connection, Depends(get_conn)]):

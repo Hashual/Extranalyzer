@@ -139,4 +139,4 @@ def accept_suggestions(body: AcceptBody, conn: Conn, s: Annotated[Scope, Depends
     return {"classified": classified, "unclassified_count": unclassified_count(conn)}
 
 
-TAB = Tab("a_classer", "À classer", 50, router)
+TAB = Tab("a_classer", "À classer", 50, router, group="operations")

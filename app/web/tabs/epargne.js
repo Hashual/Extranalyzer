@@ -2,7 +2,7 @@
 // évolution, cartes par endroit ; les flux de la période (versements, retraits, net) sont dans une section repliable.
 // Les avoirs passent par money(…, "balance") et les flux par money(…, "savings") : tout suit le masquage.
 import { cssVar, mountChart, palette } from "../charts.js";
-import { amount, confirmDialog, el, emptyNote, formatDate, formatMonth, hasTab, money, promptDialog,
+import { amount, confirmDialog, el, emptyNote, formatDate, formatMonth, hasTab, money, moneyRound, promptDialog,
   scopeParams, section, signedMoney } from "../ui.js";
 import { isMasked, MASK } from "../privacy.js";
 import { positionsBlock } from "./banque-wallets.js";
@@ -197,7 +197,7 @@ function evolutionCard(d) {
             hasMarket ? layer("Bourse", "market", cssVar("--chart-3"), "stack") : null].filter(Boolean) },
         options: {
           interaction: { mode: "index", intersect: false },
-          scales: { y: { stacked: true, beginAtZero: true, ticks: { callback: (v) => money(v, "balance") } } },
+          scales: { y: { stacked: true, beginAtZero: true, ticks: { callback: (v) => moneyRound(v, "balance") } } },
           plugins: { legend: { position: "bottom" },
             tooltip: { callbacks: { title: (items) => formatDate(d.series[items[0].dataIndex].date),
               label: (item) => `${item.dataset.label} : ${item.raw === null ? "—" : money(item.raw, "balance")}` } } },
@@ -327,7 +327,7 @@ function placesBlocks(d, ctx) {
     ? el("button", { type: "button", className: "link", text, on: { click: () => ctx.navigate("banque") } }) : null);
   return el("div", { className: "grid-2 places-cols" },
     section("Livrets", livrets.length ? cards(livrets)
-      : emptyNote("Aucun livret : déposez ses relevés PDF avec « Déposer des relevés ».")),
+      : emptyNote("Aucun livret : déposez son relevé PDF avec « Déposer un relevé », dans le menu.")),
     section("Crypto", wallets.length ? cards(wallets)
       : el("p", { className: "muted" }, "Aucun portefeuille suivi. ", toConnections("Ajouter un portefeuille"))),
     marketSection(markets, cards, toConnections, ctx));
@@ -502,7 +502,7 @@ async function fillFlows(body, ctx) {
       ],
     },
     options: {
-      scales: { y: { ticks: { callback: (v) => money(v, "savings") } } },
+      scales: { y: { ticks: { callback: (v) => moneyRound(v, "savings") } } },
       plugins: { legend: { position: "bottom" },
                  tooltip: { callbacks: { label: (item) => `${item.dataset.label} : ${money(item.raw, "savings")}` } } },
     },
@@ -539,7 +539,7 @@ function welcome(ctx) {
           ? el("button", { type: "button", className: "link", text: "ajouter un portefeuille",
             on: { click: () => ctx.navigate("banque") } })
           : "onglet Connexions"),
-      el("li", { text: "Ou déposez les relevés PDF de vos livrets avec le bouton « Déposer des relevés » en haut de la page." })));
+      el("li", { text: "Ou déposez les relevés PDF de vos livrets avec le bouton « Déposer un relevé » du menu." })));
 }
 
 export async function render(container, ctx) {

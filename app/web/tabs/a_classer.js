@@ -4,7 +4,8 @@
 // suggestions fondées sur une seule opération similaire, tant que l'utilisateur ne les a pas choisies lui-même).
 // Le bouton « Suggestions seulement » masque les libellés sans suggestion ; la validation groupée ne prend
 // que les lignes visibles.
-import { amount, confirmDialog, el, emptyNote, formatDate, scopeParams, suggestionScore } from "../ui.js";
+import { amount, confirmDialog, el, emptyNote, formatDate, scopeParams, section, shortLabel,
+  suggestionScore } from "../ui.js";
 
 export const id = "a_classer";
 export const title = "À classer";
@@ -58,7 +59,24 @@ function groupRow(group, categories, ctx) {
                                 attrs: { "aria-label": `Motif de la règle pour « ${group.sample_label} »` } });
   const match = el("select", { attrs: { "aria-label": "Type de correspondance" } },
     MATCHES.map(([value, text]) => el("option", { value, text })));
-  const ruleFields = el("div", { className: "rule-fields" }, match, pattern);
+  // Le motif proposé convient presque toujours : il est résumé, et modifiable à la demande.
+  const editRule = el("button", { type: "button", className: "link", text: "modifier",
+    attrs: { "aria-label": `Modifier la règle pour « ${group.sample_label} »`, "aria-expanded": "false" } });
+  const editor = el("div", { className: "rule-fields", hidden: true }, match, pattern);
+  const summary = el("span");
+  const describe = () => {
+    summary.textContent = `Règle : ${match.selectedOptions[0].textContent} « ${pattern.value} » `;
+  };
+  match.addEventListener("change", describe);
+  pattern.addEventListener("input", describe);
+  describe();
+  editRule.addEventListener("click", () => {
+    editor.hidden = !editor.hidden;
+    editRule.setAttribute("aria-expanded", String(!editor.hidden));
+    editRule.textContent = editor.hidden ? "modifier" : "refermer";
+    if (!editor.hidden) pattern.focus();
+  });
+  const ruleFields = el("div", { className: "rule-summary muted small" }, summary, editRule, editor);
   const submit = el("button", { type: "button", className: "primary", text: "Classer", disabled: true });
   const error = el("p", { className: "error cell-error", attrs: { role: "alert" } });
 
@@ -101,16 +119,13 @@ function groupRow(group, categories, ctx) {
   const node = el("li", { className: "group-row" },
     el("div", { className: "group-head" },
       el("div", { className: "group-label" },
-        el("strong", { text: group.sample_label }),
+        el("strong", { text: shortLabel(group.sample_label), title: group.sample_label }),
         el("span", { className: "muted", text: `${group.count} opération(s), ${SIGNS[group.sign]} · ${dates}` })),
       amount(group.total)),
-    el("div", { className: "group-actions" },
-      ...picker.nodes,
-      suggestion,
-      el("label", { className: "check" }, createRule, " Créer une règle"),
-      ruleFields,
-      submit),
-    error);
+    suggestion,
+    el("div", { className: "group-actions" }, el("div", { className: "group-picker" }, ...picker.nodes),
+      el("label", { className: "check" }, createRule, " Créer une règle"), submit),
+    ruleFields, error);
   return { node, group, picker, bulk };
 }
 
@@ -122,9 +137,11 @@ function groupRow(group, categories, ctx) {
 function acceptAll(rows, ctx) {
   const chosen = () => rows.filter((r) => !r.node.hidden && r.bulk());     // seulement les lignes visibles
   const button = el("button", { type: "button", className: "primary" });
+  const node = el("div", { className: "accept-all" });
   let n = 0;
   const update = () => {
     n = chosen().reduce((total, r) => total + r.group.count, 0);
+    node.hidden = n === 0 && !rows.some((r) => r.group.suggested_category_id !== null);   // rien à valider en lot
     button.textContent = `Valider les suggestions affichées (${n})`;
     button.disabled = n === 0;
   };
@@ -151,7 +168,8 @@ function acceptAll(rows, ctx) {
       update();
     }
   });
-  return { node: el("div", { className: "accept-all" }, suggestionsFilter(rows, update), button, error) };
+  node.append(suggestionsFilter(rows, update), button, error);
+  return { node };
 }
 
 const ONLY_SUGGESTIONS_KEY = "extranalyzer.a_classer.onlySuggestions";
@@ -162,6 +180,8 @@ function suggestionsFilter(rows, onChange) {
   const button = el("button", { type: "button", className: "toggle" });
   let only = false;
   try { only = localStorage.getItem(ONLY_SUGGESTIONS_KEY) === "1"; } catch { /* stockage indisponible */ }
+  // Sans aucune suggestion, le filtre viderait la liste (et sa commande n'est pas affichée) : il est ignoré.
+  if (withSuggestion === 0) only = false;
   const apply = () => {
     rows.forEach((r) => { r.node.hidden = only && r.group.suggested_category_id === null; });
     button.textContent = only ? `Tout afficher (${rows.length})` : `Suggestions seulement (${withSuggestion})`;
@@ -173,7 +193,7 @@ function suggestionsFilter(rows, onChange) {
     try { localStorage.setItem(ONLY_SUGGESTIONS_KEY, only ? "1" : "0"); } catch { /* stockage indisponible */ }
     apply();
   });
-  button.disabled = withSuggestion === 0 && !only;
+  button.hidden = withSuggestion === 0;
   apply();
   return button;
 }
@@ -182,7 +202,8 @@ export async function render(container, ctx) {
   const [data, meta] = await Promise.all([
     ctx.api.get("/tabs/a_classer/list", scopeParams(ctx)), ctx.api.get("/meta")]);
   if (!data.groups.length) {
-    container.replaceChildren(emptyNote("Aucune opération à classer sur cette période."));
+    container.replaceChildren(section("Tout est classé",
+      emptyNote("Aucune opération à classer sur cette période et ces comptes.")));
     return;
   }
   const count = data.groups.reduce((n, g) => n + g.count, 0);

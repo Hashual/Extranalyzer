@@ -3,9 +3,11 @@
 import { isMasked, MASK, signKind } from "./privacy.js";
 
 const EUR = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" });
+const EUR_ROUND = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR", maximumFractionDigits: 0 });
 const PCT = new Intl.NumberFormat("fr-FR", { style: "percent", maximumFractionDigits: 1, signDisplay: "exceptZero" });
 const SCORE = new Intl.NumberFormat("fr-FR", { style: "percent", maximumFractionDigits: 0 });
 const MONTH = new Intl.DateTimeFormat("fr-FR", { month: "short", year: "numeric", timeZone: "UTC" });
+const MONTH_ONLY = new Intl.DateTimeFormat("fr-FR", { month: "short", timeZone: "UTC" });
 
 /** Lien vers la fiche d'un ticket en conservant période, comparaison et comptes de la route courante. */
 function receiptHref(receiptId) {
@@ -23,6 +25,11 @@ function receiptHref(receiptId) {
  */
 export function money(value, kind = signKind(value)) {
   return isMasked(kind) ? MASK : EUR.format(Number(value));
+}
+
+/** Montant arrondi à l'euro (« 1 400 € »), pour les axes et les étiquettes serrées ; masqué comme `money`. */
+export function moneyRound(value, kind = signKind(value)) {
+  return isMasked(kind) ? MASK : EUR_ROUND.format(Number(value));
 }
 
 /** Variation signée (« +12,00 € », « -3,00 € »), masquée comme un montant. */
@@ -57,6 +64,15 @@ export function formatMonth(key) {
   return MONTH.format(new Date(Date.UTC(y, m - 1, 1)));
 }
 
+/** Étiquettes d'un axe mensuel ("2025-01", …) : le mois seul, l'année en seconde ligne au premier et en janvier. */
+export function monthLabels(keys) {
+  return keys.map((key, i) => {
+    const [y, m] = key.split("-").map(Number);
+    const month = MONTH_ONLY.format(new Date(Date.UTC(y, m - 1, 1)));
+    return i === 0 || m === 1 ? [month, String(y)] : month;
+  });
+}
+
 /**
  * Crée un élément : el("p", { className: "x", text: "…", dataset: {…}, on: { click: fn } }, ...enfants).
  * Les enfants chaînes deviennent des nœuds texte.
@@ -73,6 +89,16 @@ export function el(tag, props = {}, ...children) {
     if (child !== null && child !== undefined && child !== false) node.append(child);
   }
   return node;
+}
+
+/**
+ * Libellé bancaire débarrassé de son bruit : « PAIEMENT CB 1912 CARREFOUR CARTE 0000 » → « CARREFOUR ». Seuls les
+ * codes sans information partent (mêmes motifs que app/classify/normalize.py) ; le libellé complet reste en infobulle.
+ */
+export function shortLabel(label) {
+  const short = label.replace(/^PAIEMENT (?:CB|PSC|MOB) \d{4}\s+/, "").replace(/^PRLV SEPA\s+/, "")
+    .replace(/\s*\bCARTE \d{4}\b/, "").trim();
+  return short || label;
 }
 
 /** Texte lu par les lecteurs d'écran mais invisible à l'écran. */
@@ -214,7 +240,7 @@ export function transactionsTable(rows, { categories, accounts, reclass }) {
         node.disabled = false;
       }
     }, `Catégorie de « ${tx.label} »`);
-    const labelCell = el("td", { className: "label" }, el("span", { text: tx.label }));
+    const labelCell = el("td", { className: "label" }, el("span", { text: shortLabel(tx.label), title: tx.label }));
     if (tx.receipt_id) {
       labelCell.append(el("a", { className: "receipt-icon", href: receiptHref(tx.receipt_id) },
                           el("span", { text: "🧾", attrs: { "aria-hidden": "true" } }),
@@ -233,6 +259,7 @@ export function transactionsTable(rows, { categories, accounts, reclass }) {
       el("td", { className: "num" }, amount(tx.amount, kindOf.get(tx.category_id) || signKind(tx.amount))),
       el("td", { className: "category" }, select, error)));
   }
+  const oneAccount = new Set(rows.map((tx) => tx.account_id)).size === 1;
   return el("div", { className: "table-wrap" },
-    el("table", { className: "tx-table" }, el("caption", { className: "visually-hidden", text: "Opérations" }), head, body));
+    el("table", { className: `tx-table${oneAccount ? " one-account" : ""}` }, el("caption", { className: "visually-hidden", text: "Opérations" }), head, body));
 }

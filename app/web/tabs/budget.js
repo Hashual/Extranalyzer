@@ -3,7 +3,7 @@
 // de proposition, ce qui coûte cher et conseils. Calculs côté serveur (app/analytics/budget.py).
 import { cssVar, mountChart } from "../charts.js";
 import { isMasked } from "../privacy.js";
-import { el, emptyNote, formatMonth, hasTab, money, scopeParams, section, setFill } from "../ui.js";
+import { el, emptyNote, formatMonth, hasTab, money, moneyRound, scopeParams, section, setFill } from "../ui.js";
 
 export const id = "budget";
 export const title = "Budget";
@@ -159,7 +159,7 @@ function monthlyChart(host, allMonths) {
       ],
     },
     options: {
-      scales: { y: { beginAtZero: true, ticks: { callback: (v) => money(v, "expense") } } },
+      scales: { y: { beginAtZero: true, ticks: { callback: (v) => moneyRound(v, "expense") } } },
       plugins: {
         legend: { position: "bottom" },
         tooltip: { callbacks: { label: (item) => `${item.dataset.label} : ${money(item.raw, "expense")}` } },

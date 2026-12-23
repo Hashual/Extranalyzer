@@ -49,4 +49,4 @@ def list_documents(conn: Annotated[sqlite3.Connection, Depends(get_conn)]):
     return to_jsonable({"documents": documents})
 
 
-TAB = Tab("releves", "Relevés", 60, router)
+TAB = Tab("releves", "Relevés", 60, router, group="reglages")

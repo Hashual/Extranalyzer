@@ -187,4 +187,4 @@ def post_category(tx_id: int, body: ReclassBody, conn: Conn):
     return to_jsonable(set_category(conn, tx_id, body.category_id))
 
 
-TAB = Tab("categories", "Catégories", 20, router)
+TAB = Tab("categories", "Catégories", 20, router, group="operations")

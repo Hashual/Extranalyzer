@@ -226,4 +226,4 @@ def _commit(conn: sqlite3.Connection, fn, *args, **kwargs):
         raise
 
 
-TAB = Tab("banque", "Connexions", 65, router)
+TAB = Tab("banque", "Connexions", 65, router, group="reglages")

@@ -2,7 +2,7 @@
 // mensuelle, transactions avec reclassement sur place). La catégorie affichée est le paramètre `id`.
 // On y crée une racine (bas de la liste) ou une sous-catégorie, on renomme et on supprime (détail).
 import { cssVar, mountChart } from "../charts.js";
-import { confirmDialog, el, emptyNote, formatMonth, hasTab, money, scopeParams, section, setFill,
+import { confirmDialog, el, emptyNote, formatMonth, hasTab, money, moneyRound, scopeParams, section, setFill,
   transactionsTable } from "../ui.js";
 
 export const id = "categories";
@@ -177,7 +177,7 @@ async function detailPanel(ctx, categoryId, meta) {
                    backgroundColor: cssVar("--accent") }],
     },
     options: {
-      scales: { y: { ticks: { callback: (v) => money(v, data.kind) } } },
+      scales: { y: { ticks: { callback: (v) => moneyRound(v, data.kind) } } },
       plugins: { legend: { display: false },
                  tooltip: { callbacks: { label: (item) => money(item.raw, data.kind) } } },
     },

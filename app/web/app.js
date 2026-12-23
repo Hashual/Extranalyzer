@@ -1,107 +1,23 @@
-// Coquille de l'application : connexion, barre commune (période, comparaison, comptes, dépôt,
-// pastille « À classer »), onglets chargés dynamiquement depuis /api/tabs.
+// Coquille de l'application : connexion, menu des onglets, barre commune (période, comparaison, comptes, masquage,
+// pastilles), dépôt de relevés ; les onglets sont chargés dynamiquement depuis /api/tabs.
 // L'état (onglet, période, comparaison, comptes, paramètres d'onglet) vit dans le hash de l'URL.
 import { api, ApiError, setUnauthorizedHandler } from "./api.js";
+import { fillIcons, icon } from "./icons.js";
+import { comparePeriod, isPeriod, localToday, monthRange, periodKind, periodLabel, quarterRange, shiftPeriod,
+  shortcutAnchor, yearRange } from "./period.js";
 import { hideAll, isKindVisible, KINDS, onPrivacyChange, setKindVisible, toggleHideAll } from "./privacy.js";
-import { el, visuallyHidden } from "./ui.js";
+import { el, formatDate, visuallyHidden } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
 const RESERVED = new Set(["tab", "from", "to", "cmp", "acc"]);
 const COMPARE_MODES = new Set(["none", "previous", "yoy"]);
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const GROUPS = { suivi: "Suivi", operations: "Opérations", patrimoine: "Patrimoine", reglages: "Réglages" };
+const PERIOD_FREE_GROUP = "reglages";        // relevés, connexions, règles : la période n'y change rien
+const BOTTOM_TABS = [["overview", "Accueil"], ["transactions", "Opérations"], ["budget", "Budget"],
+  ["epargne", "Épargne"]];                   // barre du bas (téléphone), complétée par « Plus »
+const LOADING_DELAY = 150;                   // en dessous, un indicateur de chargement ne ferait que clignoter
 
-const state = { tabs: [], modules: new Map(), meta: null, renderToken: 0, focusContent: false };
-
-// --- Dates (chaînes ISO AAAA-MM-JJ, calculs en UTC pour éviter les décalages horaires) ----------
-
-function iso(date) {
-  return date.toISOString().slice(0, 10);
-}
-
-function parts(isoDate) {
-  const [y, m, d] = isoDate.split("-").map(Number);
-  return { y, m: m - 1, d };
-}
-
-function utc(y, m, d) {
-  return iso(new Date(Date.UTC(y, m, d)));
-}
-
-function addDays(isoDate, n) {
-  const { y, m, d } = parts(isoDate);
-  return utc(y, m, d + n);
-}
-
-function daysBetween(a, b) {
-  return Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
-}
-
-function monthRange(anchor) {
-  const { y, m } = parts(anchor);
-  return { from: utc(y, m, 1), to: utc(y, m + 1, 0) };
-}
-
-function quarterRange(anchor) {
-  const { y, m } = parts(anchor);
-  const start = Math.floor(m / 3) * 3;
-  return { from: utc(y, start, 1), to: utc(y, start + 3, 0) };
-}
-
-function yearRange(anchor) {
-  const { y } = parts(anchor);
-  return { from: utc(y, 0, 1), to: utc(y, 11, 31) };
-}
-
-function shiftYear(isoDate, n) {
-  const { y, m, d } = parts(isoDate);
-  const lastDay = new Date(Date.UTC(y + n, m + 1, 0)).getUTCDate();
-  return utc(y + n, m, Math.min(d, lastDay));
-}
-
-/** Nombre de mois entiers couverts (0 si la période ne commence pas un 1er ou ne finit pas un fin de mois). */
-function wholeMonths(period) {
-  if (!period.from.endsWith("-01") || !addDays(period.to, 1).endsWith("-01")) return 0;
-  const f = parts(period.from);
-  const t = parts(period.to);
-  return (t.y - f.y) * 12 + (t.m - f.m) + 1;
-}
-
-function comparePeriod(period, mode) {
-  if (mode === "yoy") {
-    return { mode, from: shiftYear(period.from, -1), to: shiftYear(period.to, -1) };
-  }
-  if (mode === "previous") {
-    const months = wholeMonths(period);
-    if (months > 0) {           // mois, trimestre, année… : la même durée calendaire juste avant
-      const f = parts(period.from);
-      return { mode, from: utc(f.y, f.m - months, 1), to: addDays(period.from, -1) };
-    }
-    const to = addDays(period.from, -1);
-    return { mode, from: addDays(to, -daysBetween(period.from, period.to)), to };
-  }
-  return null;
-}
-
-/** Date du jour dans le fuseau du navigateur (toISOString donnerait la veille après minuit en France). */
-function localToday() {
-  const now = new Date();
-  return utc(now.getFullYear(), now.getMonth(), now.getDate());
-}
-
-/**
- * Repère des raccourcis Mois / Trimestre / Année : aujourd'hui s'il est dans la période affichée
- * (sinon, après « Année », la fin au 31/12 ferait afficher décembre), la fin de la période sinon.
- */
-function shortcutAnchor(route) {
-  const today = localToday();
-  if (!route.from || !route.to) return today;
-  return route.from <= today && today <= route.to ? today : route.to;
-}
-
-function formatDate(isoDate) {
-  const { y, m, d } = parts(isoDate);
-  return `${String(d).padStart(2, "0")}/${String(m + 1).padStart(2, "0")}/${y}`;
-}
+const state = { tabs: [], modules: new Map(), meta: null, renderToken: 0, userNavigation: false, lastRoute: null };
 
 // --- État dans le hash -------------------------------------------------------------------------
 
@@ -143,8 +59,7 @@ function go(route, { replace = false } = {}) {
 }
 
 function defaultPeriod() {
-  const max = state.meta?.data_range?.max;
-  return monthRange(max || iso(new Date()));
+  return monthRange(state.meta?.data_range?.max || localToday());
 }
 
 /** Complète ou corrige la route lue dans l'URL ; renvoie null si elle était déjà valide. */
@@ -154,9 +69,7 @@ function normalized(route) {
     fixed.tab = state.tabs[0]?.id;
     fixed.params = {};
   }
-  if (!ISO_DATE.test(fixed.from || "") || !ISO_DATE.test(fixed.to || "") || fixed.from > fixed.to) {
-    Object.assign(fixed, defaultPeriod());
-  }
+  if (!isPeriod(fixed.from, fixed.to)) Object.assign(fixed, defaultPeriod());
   if (!COMPARE_MODES.has(fixed.cmp)) fixed.cmp = "none";
   const known = new Set((state.meta?.accounts || []).map((a) => a.id));
   fixed.acc = fixed.acc.filter((id) => known.has(id));
@@ -170,8 +83,8 @@ function toast(lines, kind = "info", duration = 8000) {
   const box = el("div", { className: `toast ${kind}`, attrs: { role: kind === "error" ? "alert" : "status" } },
     el("div", { className: "toast-body" }, [].concat(lines).map((line) => el("p", { text: line }))));
   const close = () => box.remove();
-  box.append(el("button", { type: "button", className: "toast-close", on: { click: close } },
-    el("span", { text: "×", attrs: { "aria-hidden": "true" } }), visuallyHidden("Fermer la notification")));
+  box.append(el("button", { type: "button", className: "toast-close icon-button", on: { click: close } },
+    icon("close"), visuallyHidden("Fermer la notification")));
   $("toasts").append(box);
   if (duration) setTimeout(close, duration);
   return close;
@@ -248,14 +161,93 @@ async function uploadFiles(files) {
   await refresh();
 }
 
+async function receiveFiles(files) {
+  if (!files.length) return;
+  try {
+    await uploadFiles(files);
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 401)) toast(`Import échoué : ${error.message}`, "error", 0);
+  }
+}
+
+/** Dépôt de relevés : bouton du menu, ou fichiers glissés n'importe où sur la page (ordinateur). */
+function setupUpload() {
+  $("upload-input").addEventListener("change", (event) => {
+    const files = [...event.target.files];
+    event.target.value = "";
+    closePopover($("menu"));
+    receiveFiles(files);
+  });
+
+  // L'onglet Courses attend des tickets, pas des relevés : le glisser-déposer y est laissé au navigateur.
+  const accepts = (event) => event.dataTransfer?.types.includes("Files") && !$("app").hidden
+    && readRoute().tab !== "courses";
+  const zone = $("drop-zone");
+  window.addEventListener("dragover", (event) => {
+    if (!accepts(event)) return;
+    event.preventDefault();
+    zone.hidden = false;
+  });
+  window.addEventListener("dragleave", (event) => {
+    if (event.relatedTarget === null) zone.hidden = true;      // sorti de la fenêtre
+  });
+  window.addEventListener("drop", (event) => {
+    zone.hidden = true;
+    if (!accepts(event)) return;
+    event.preventDefault();
+    receiveFiles([...event.dataTransfer.files]);
+  });
+}
+
 // --- Barre commune -----------------------------------------------------------------------------
 
-function renderBar(route) {
+const currentPeriod = (route) => ({ from: route.from, to: route.to });
+
+/** Toute la plage de données, jusqu'à aujourd'hui au moins (l'épargne porte sur les avoirs actuels). */
+function wholeRange() {
+  const range = state.meta?.data_range;
+  if (!range?.min || !range?.max) return null;
+  const today = localToday();
+  return { from: range.min, to: range.max > today ? range.max : today };
+}
+
+function updateRoute(changes) {
+  go({ ...readRoute(), ...changes });
+}
+
+function accountsLabel(selected) {
+  const accounts = state.meta?.accounts || [];
+  if (!selected.length) return "";
+  if (accounts.length > 1 && selected.length === accounts.length) return "tous les comptes";
+  if (selected.length === 1) {
+    const account = accounts.find((a) => a.id === selected[0]);
+    if (account) return `${account.label} ••${account.number_tail}`;
+  }
+  return `${selected.length} comptes`;
+}
+
+function renderPeriod(route) {
+  const period = currentPeriod(route);
+  const compare = comparePeriod(period, route.cmp);
   $("period-from").value = route.from;
   $("period-to").value = route.to;
   $("compare").value = route.cmp;
-  $("bar-toggle").textContent = periodLabel(route.from, route.to);
-  $("bar-toggle").title = `Du ${formatDate(route.from)} au ${formatDate(route.to)}`;
+  $("period-label").textContent = periodLabel(period);
+  const extra = [compare && `vs ${periodLabel(compare)}`, accountsLabel(route.acc)].filter(Boolean);
+  $("period-extra").textContent = extra.join(" · ");
+  const dates = `Du ${formatDate(route.from)} au ${formatDate(route.to)}`;
+  $("period-button").title = dates;
+  $("page-scope").textContent = [dates, compare && `comparé à ${periodLabel(compare)}`,
+    accountsLabel(route.acc) || "comptes courants"].filter(Boolean).join(" · ");
+
+  const whole = wholeRange();
+  $("period-prev").disabled = !whole || route.from <= whole.from;
+  $("period-next").disabled = !whole || route.to >= whole.to;
+  const isAll = whole && route.from === whole.from && route.to === whole.to;
+  const kind = isAll ? "all" : periodKind(period);
+  for (const button of document.querySelectorAll("[data-shortcut]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.shortcut === kind));
+  }
 
   $("accounts-list").replaceChildren(...(state.meta?.accounts || []).map((account) =>
     el("label", { className: "check" },
@@ -263,30 +255,17 @@ function renderBar(route) {
       el("input", { type: "checkbox", name: "acc", value: account.id,
                     checked: route.acc.length ? route.acc.includes(account.id) : account.kind === "checking" }),
       ` ${account.label} ••${account.number_tail}`)));
-  $("accounts-button").textContent = accountsLabel(route.acc);
+}
 
-  const count = state.meta?.unclassified_count ?? 0;
-  const badge = $("unclassified");
-  badge.textContent = `À classer (${count})`;
-  badge.disabled = !state.tabs.some((t) => t.id === "a_classer");
-  badge.classList.toggle("alert", count > 0);
-
-  renderBankAlert();
-
-  for (const link of $("tabs").querySelectorAll("a")) {
-    const current = link.dataset.tab === route.tab;
-    // Vrais liens : la période, la comparaison et les comptes suivent ; ouvrables dans un nouvel onglet.
-    link.href = routeHash({ ...route, tab: link.dataset.tab, params: {} });
-    if (current) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
-    // Barre d'onglets défilante (téléphone) : l'onglet actif reste visible, même ouvert par un lien.
-    if (current) link.scrollIntoView({ block: "nearest", inline: "center" });
-  }
+function renderBar(route) {
   const tab = state.tabs.find((t) => t.id === route.tab);
+  // Les réglages ne dépendent pas de la période : ses commandes y seraient trompeuses.
+  $("app").classList.toggle("no-period", tab?.group === PERIOD_FREE_GROUP);
+  $("page-title").textContent = tab?.title || "";
   document.title = tab ? `${tab.title} · Extranalyzer` : "Extranalyzer";
-  // Changer d'onglet replie la barre (téléphone) ; changer de période la laisse ouverte.
-  if (state.lastTab && state.lastTab !== route.tab) setBarOpen(false);
-  state.lastTab = route.tab;
+  renderPeriod(route);
+  renderAlerts();
+  renderTabs(route);
 }
 
 // Pastille commune à toutes les banques connectées : la plus urgente, nommée s'il y en a plusieurs.
@@ -297,95 +276,46 @@ const BANK_ALERTS = {
   error: (b) => `Banque${bankName(b)} : erreur de synchro`,
 };
 
-/** Pastille de la connexion bancaire : consentement à renouveler, expiré, erreur ou compte à rattacher. */
-function renderBankAlert() {
+const tabEnabled = (tabId) => state.tabs.some((t) => t.id === tabId);
+
+/** Pastilles : opérations à classer, et connexion bancaire à renouveler, expirée, en erreur ou à rattacher. */
+function renderAlerts() {
+  const count = state.meta?.unclassified_count ?? 0;
+  const badge = $("unclassified");
+  badge.replaceChildren(icon("a_classer"), el("span", { className: "pill-text", text: "À classer" }),
+    el("span", { className: "pill-count", text: String(count) }));
+  badge.title = `${count} opération(s) à classer`;
+  badge.setAttribute("aria-label", badge.title);
+  badge.hidden = count === 0 || !tabEnabled("a_classer");
+
   const bank = state.meta?.bank;
   const pill = $("bank-alert");
   const text = bank && BANK_ALERTS[bank.status] ? BANK_ALERTS[bank.status](bank)
     : bank?.to_attach ? `Banque : ${bank.to_attach} compte(s) à rattacher` : "";
   pill.textContent = text;
-  pill.hidden = !text || !state.tabs.some((t) => t.id === "banque");
-}
-
-function accountsLabel(selected) {
-  const accounts = state.meta?.accounts || [];
-  if (!selected.length) return "Comptes courants";
-  if (accounts.length > 1 && selected.length === accounts.length) return "Tous les comptes";
-  if (selected.length === 1) {
-    const account = accounts.find((a) => a.id === selected[0]);
-    if (account) return `${account.label} ••${account.number_tail}`;
-  }
-  return `${selected.length} comptes`;
-}
-
-function updateRoute(changes) {
-  go({ ...readRoute(), ...changes });
-}
-
-const MONTHS_SHORT = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.",
-  "déc."];
-
-/** Libellé court de la période pour le bouton de la barre repliée (téléphone) : « oct. 2026 », « T4 2026 »,
- *  « 2026 », sinon les deux dates (« 01/01 – 31/10/26 », l'année n'étant répétée que si elle change). */
-function periodLabel(from, to) {
-  if (!ISO_DATE.test(from || "") || !ISO_DATE.test(to || "")) return "Période";
-  const f = parts(from);
-  const t = parts(to);
-  const months = wholeMonths({ from, to });
-  if (months === 1) return `${MONTHS_SHORT[f.m]} ${f.y}`;
-  if (months === 3 && f.m % 3 === 0) return `T${f.m / 3 + 1} ${f.y}`;
-  if (months === 12 && f.m === 0) return String(f.y);
-  const dm = (p) => `${String(p.d).padStart(2, "0")}/${String(p.m + 1).padStart(2, "0")}`;
-  const yy = (p) => String(p.y).slice(2);
-  return f.y === t.y ? `${dm(f)} – ${dm(t)}/${yy(t)}` : `${dm(f)}/${yy(f)} – ${dm(t)}/${yy(t)}`;
-}
-
-function setBarOpen(open) {
-  document.querySelector(".bar").classList.toggle("open", open);
-  $("bar-toggle").setAttribute("aria-expanded", String(open));
+  pill.hidden = !text || !tabEnabled("banque");
 }
 
 function setupBar() {
-  // Sur téléphone, la barre est repliée : ce bouton affiche la période et déplie les autres commandes.
-  $("bar-toggle").addEventListener("click", () => {
-    setBarOpen(!document.querySelector(".bar").classList.contains("open"));
-  });
-  // Fondu du bord droit des onglets (téléphone) : retiré quand on a défilé jusqu'au dernier.
-  const nav = document.querySelector(".tabs");
-  const markEnd = () => nav.classList.toggle("at-end", nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 2);
-  nav.addEventListener("scroll", markEnd, { passive: true });
-  window.addEventListener("resize", markEnd);
-  new MutationObserver(markEnd).observe($("tabs"), { childList: true });
-  // Hauteur de la barre collante → --bar-block-size : scroll-padding pour qu'un élément focalisé
-  // ou une ancre ne finisse jamais caché dessous.
-  const bar = document.querySelector(".bar");
-  new ResizeObserver(() => {
-    document.documentElement.style.setProperty("--bar-block-size", `${bar.offsetHeight}px`);
-  }).observe(bar);
-
   const onDates = () => {
     const from = $("period-from").value;
     const to = $("period-to").value;
-    if (ISO_DATE.test(from) && ISO_DATE.test(to) && from <= to) updateRoute({ from, to });
+    if (isPeriod(from, to)) updateRoute({ from, to });
   };
   $("period-from").addEventListener("change", onDates);
   $("period-to").addEventListener("change", onDates);
 
+  const step = (n) => () => updateRoute(shiftPeriod(currentPeriod(readRoute()), n));
+  $("period-prev").addEventListener("click", step(-1));
+  $("period-next").addEventListener("click", step(1));
+
+  const ranges = { month: monthRange, quarter: quarterRange, year: yearRange };
   for (const button of document.querySelectorAll("[data-shortcut]")) {
     button.addEventListener("click", () => {
-      const anchor = shortcutAnchor(readRoute());
-      const kind = button.dataset.shortcut;
-      if (kind === "month") updateRoute(monthRange(anchor));
-      else if (kind === "quarter") updateRoute(quarterRange(anchor));
-      else if (kind === "year") updateRoute(yearRange(anchor));
-      else {
-        const range = state.meta?.data_range;
-        // Fin = max(dernière opération, aujourd'hui) : le tableau de bord d'épargne porte sur les avoirs actuels.
-        if (range?.min && range?.max) {
-          const today = iso(new Date());
-          updateRoute({ from: range.min, to: range.max > today ? range.max : today });
-        }
-      }
+      const route = readRoute();
+      const range = ranges[button.dataset.shortcut];
+      const target = range ? range(shortcutAnchor(route.from, route.to)) : wholeRange();
+      if (target) updateRoute(target);
     });
   }
 
@@ -400,26 +330,14 @@ function setupBar() {
   // La pastille compte toutes les opérations à classer : elle ouvre l'onglet sur toute la plage de
   // données et tous les comptes (sélection explicite), pour montrer exactement cette population.
   $("unclassified").addEventListener("click", () => {
-    if (!state.tabs.some((t) => t.id === "a_classer")) return;
     const range = state.meta?.data_range;
     const everything = range?.min && range?.max ? { from: range.min, to: range.max } : {};
-    const acc = (state.meta?.accounts || []).map((a) => a.id);
-    go({ ...readRoute(), ...everything, acc, tab: "a_classer", params: {} });
+    state.userNavigation = true;
+    go({ ...readRoute(), ...everything, acc: (state.meta?.accounts || []).map((a) => a.id), tab: "a_classer",
+      params: {} });
   });
 
   $("bank-alert").addEventListener("click", () => navigate("banque"));
-
-  $("upload-input").addEventListener("change", async (event) => {
-    const input = event.target;
-    const files = [...input.files];
-    input.value = "";
-    if (!files.length) return;
-    try {
-      await uploadFiles(files);
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 401)) toast(`Import échoué : ${error.message}`, "error", 0);
-    }
-  });
 
   $("logout").addEventListener("click", async () => {
     try {
@@ -428,14 +346,40 @@ function setupBar() {
       showLogin();
     }
   });
+
+  // Hauteur de la barre collante → --bar-block-size : scroll-padding pour qu'un élément focalisé
+  // ou une ancre ne finisse jamais caché dessous.
+  const bar = document.querySelector(".bar");
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty("--bar-block-size", `${bar.offsetHeight}px`);
+  }).observe(bar);
+
+  // Lien d'évitement : le hash porte l'état de l'application, une ancre l'effacerait.
+  document.querySelector(".skip-link").addEventListener("click", (event) => {
+    event.preventDefault();
+    $("content").focus();
+  });
 }
 
-// --- Masquage des montants --------------------------------------------------------------------
+// --- Thème et masquage des montants --------------------------------------------------------------
+
+function setupTheme() {
+  const theme = window.extranalyzerTheme;       // theme.js, chargé dans l'en-tête
+  for (const input of $("theme").querySelectorAll("input")) {
+    input.checked = input.value === theme.get();
+    input.addEventListener("change", () => theme.set(input.value));
+  }
+  // Les graphiques lisent leurs couleurs au tracé : ils sont redessinés avec celles du nouveau thème.
+  window.addEventListener("themechange", () => renderCurrent());
+}
 
 function renderPrivacy() {
   const all = hideAll();
   const toggle = $("privacy-toggle");
-  toggle.textContent = all ? "Afficher les montants" : "Masquer les montants";
+  const label = all ? "Afficher les montants" : "Masquer les montants";
+  toggle.replaceChildren(icon(all ? "eye-off" : "eye"));
+  toggle.title = label;
+  toggle.setAttribute("aria-label", label);
   toggle.setAttribute("aria-pressed", String(all));
   for (const box of $("privacy-list").querySelectorAll("input")) {
     box.checked = isKindVisible(box.value);
@@ -458,13 +402,14 @@ function setupPrivacy() {
   renderPrivacy();
 }
 
-// --- Menus déroulants (API Popover) -------------------------------------------------------------
-// Le menu s'ouvre dans la couche supérieure et se ferme seul (Échap, clic ailleurs). Il est accroché
-// à son bouton par le positionnement d'ancrage CSS ; sans lui, le script le place sous le bouton ;
-// sans l'API Popover (navigateurs anciens), le bouton bascule une classe.
+// --- Menus et feuilles (API Popover) --------------------------------------------------------------
+// Le panneau s'ouvre dans la couche supérieure et se ferme seul (Échap, clic ailleurs). Sur téléphone, c'est une
+// feuille en bas d'écran ; sur grand écran, un menu accroché à son bouton par le positionnement d'ancrage CSS ou, à
+// défaut, placé par le script. Sans l'API Popover (navigateurs anciens), le bouton bascule la classe .is-open.
 
 const HAS_POPOVER = Object.hasOwn(HTMLElement.prototype, "popover");
 const HAS_ANCHOR = CSS.supports("position-area: block-end");
+const WIDE = window.matchMedia("(width >= 64rem)");
 
 /** Place `menu` (position: fixed) sous `trigger`, aligné sur son bord droit, sans déborder de la fenêtre. */
 function placeMenu(menu, trigger) {
@@ -479,35 +424,46 @@ function placeMenu(menu, trigger) {
   menu.style.setProperty("--menu-top", `${top}px`);
 }
 
+function closePopover(menu) {
+  if (!HAS_POPOVER) menu.classList.remove("is-open");
+  else if (menu.matches(":popover-open")) menu.hidePopover();
+}
+
 function setupMenus() {
   for (const trigger of document.querySelectorAll("[popovertarget]")) {
     const menu = $(trigger.getAttribute("popovertarget"));
+    const closes = trigger.getAttribute("popovertargetaction") === "hide";
     if (!HAS_POPOVER) {
-      trigger.setAttribute("aria-expanded", "false");
+      if (!closes) trigger.setAttribute("aria-expanded", "false");
       trigger.addEventListener("click", () => {
-        const open = menu.classList.toggle("is-open");
-        trigger.setAttribute("aria-expanded", String(open));
+        const open = !closes && !menu.classList.contains("is-open");
+        menu.classList.toggle("is-open", open);
+        if (!closes) trigger.setAttribute("aria-expanded", String(open));
       });
       document.addEventListener("click", (event) => {
         if (!menu.contains(event.target) && !trigger.contains(event.target)) {
           menu.classList.remove("is-open");
-          trigger.setAttribute("aria-expanded", "false");
+          if (!closes) trigger.setAttribute("aria-expanded", "false");
         }
       });
-    } else if (!HAS_ANCHOR) {
+    } else if (!HAS_ANCHOR && !closes) {
       menu.addEventListener("toggle", (event) => {
-        if (event.newState === "open") placeMenu(menu, trigger);
+        if (event.newState === "open" && WIDE.matches && trigger.offsetParent) placeMenu(menu, trigger);
       });
     }
   }
+  // Une feuille ouverte sur téléphone n'a plus de sens quand la fenêtre devient large (rotation, redimensionnement).
+  WIDE.addEventListener("change", () => ["menu", "period-panel", "privacy-menu"].forEach((id) => closePopover($(id))));
 }
 
 // --- Onglets -----------------------------------------------------------------------------------
 
+/** Ouvre l'onglet `tabId` ; `from` et `to` dans `params` changent aussi la période, le reste va à l'onglet. */
 function navigate(tabId, params = {}) {
-  if (!state.tabs.some((t) => t.id === tabId)) return;
-  state.focusContent = true;
-  go({ ...readRoute(), tab: tabId, params });
+  if (!tabEnabled(tabId)) return;
+  const { from, to, ...rest } = params;
+  state.userNavigation = true;
+  go({ ...readRoute(), ...(isPeriod(from, to) ? { from, to } : {}), tab: tabId, params: rest });
 }
 
 async function refresh() {
@@ -515,11 +471,38 @@ async function refresh() {
   return renderCurrent();
 }
 
+/** Lien vers un onglet : vrai lien (ouvrable dans un nouvel onglet du navigateur), href tenu à jour par renderTabs. */
+function tabLink(tab, label) {
+  return el("a", { href: `#tab=${encodeURIComponent(tab.id)}`, dataset: { tab: tab.id },
+                   on: { click: () => { state.userNavigation = true; closePopover($("menu")); } } },
+    icon(tab.id), el("span", { className: "tab-label", text: label }));
+}
+
 function buildTabs() {
-  // Liens vers l'URL de l'onglet (href mis à jour par renderBar) : la navigation passe par hashchange.
-  $("tabs").replaceChildren(...state.tabs.map((tab) =>
-    el("li", {}, el("a", { href: `#tab=${encodeURIComponent(tab.id)}`, text: tab.title, dataset: { tab: tab.id },
-                           on: { click: () => { state.focusContent = true; } } }))));
+  const groups = Object.entries(GROUPS).map(([key, name]) => [name, state.tabs.filter((t) => t.group === key)]);
+  $("tabs").replaceChildren(...groups.filter(([, tabs]) => tabs.length).map(([name, tabs]) =>
+    el("div", { className: "side-group" }, el("h2", { text: name }),
+      el("ul", {}, tabs.map((tab) => el("li", {}, tabLink(tab, tab.title)))))));
+
+  const shortcuts = BOTTOM_TABS.map(([id, label]) => [state.tabs.find((t) => t.id === id), label]).filter(([t]) => t);
+  $("bottom-tabs").replaceChildren(...shortcuts.map(([tab, label]) => el("li", {}, tabLink(tab, label))),
+    $("more").closest("li"));
+}
+
+/** Met à jour les liens des onglets : période, comparaison et comptes suivent ; onglet actif et compteur. */
+function renderTabs(route) {
+  const count = state.meta?.unclassified_count ?? 0;
+  for (const link of document.querySelectorAll("a[data-tab]")) {
+    link.href = routeHash({ ...route, tab: link.dataset.tab, params: {} });
+    if (link.dataset.tab === route.tab) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+    link.querySelector(".nav-count")?.remove();
+    if (link.dataset.tab === "a_classer" && count) {
+      link.append(el("span", { className: "nav-count", text: String(count), attrs: { "aria-hidden": "true" } }));
+    }
+  }
+  // Un onglet absent de la barre du bas se trouve sous « Plus », alors marqué comme actif.
+  $("more").classList.toggle("current", !BOTTOM_TABS.some(([id]) => id === route.tab));
 }
 
 async function loadModule(tabId) {
@@ -532,8 +515,32 @@ async function loadModule(tabId) {
   }
 }
 
-function showMessage(container, text, className = "placeholder") {
-  container.replaceChildren(el("p", { className, text }));
+/** Levée quand un affichage remplacé par un plus récent tente encore d'écrire dans la page. */
+class StaleRender extends Error {}
+
+/**
+ * Cadre donné à un onglet pour un affichage : il n'entre dans la page qu'à la première écriture, et refuse les
+ * écritures d'un affichage dépassé (une réponse lente ne remplace donc jamais le contenu d'un onglet plus récent).
+ */
+function makeView(token) {
+  const view = el("div", { className: "view" });
+  view.replaceChildren = (...nodes) => {
+    if (token !== state.renderToken) throw new StaleRender("affichage dépassé");
+    Element.prototype.replaceChildren.apply(view, nodes);
+    if (!view.isConnected) $("tab-container").replaceChildren(view);
+  };
+  return view;
+}
+
+/** Attente visible : silhouette de page au changement d'onglet, simple estompage sinon. */
+function showLoading(changedTab) {
+  const container = $("tab-container");
+  if (!changedTab && container.childElementCount) {
+    container.classList.add("is-loading");
+    return;
+  }
+  container.replaceChildren(el("div", { className: "skeleton", attrs: { role: "status" } },
+    visuallyHidden("Chargement…"), ...Array.from({ length: 5 }, () => el("div", { className: "skeleton-block" }))));
 }
 
 async function renderCurrent() {
@@ -543,11 +550,13 @@ async function renderCurrent() {
   if (fixed) return go(fixed, { replace: true });
 
   renderBar(route);
-  const focus = state.focusContent;
-  state.focusContent = false;
+  const { lastRoute, userNavigation } = state;
+  const changedTab = lastRoute?.tab !== route.tab;
+  state.lastRoute = route;
+  state.userNavigation = false;
   const token = ++state.renderToken;
   const container = $("tab-container");
-  const period = { from: route.from, to: route.to };
+  const period = currentPeriod(route);
   const ctx = {
     period,
     compare: comparePeriod(period, route.cmp),
@@ -558,16 +567,28 @@ async function renderCurrent() {
     navigate,
     refresh,
   };
+  // Nouvel onglet ou nouvelle page d'une liste, à la demande de l'utilisateur : retour en haut (« Précédent » laisse
+  // le navigateur retrouver sa position).
+  if (userNavigation && (changedTab || lastRoute?.params.page !== route.params.page)) window.scrollTo(0, 0);
+  const timer = setTimeout(() => { if (token === state.renderToken) showLoading(changedTab); }, LOADING_DELAY);
+  container.setAttribute("aria-busy", "true");
   try {
     const module = await loadModule(route.tab);
     if (token !== state.renderToken) return;      // un affichage plus récent a pris la main
-    await module.render(container, ctx);
+    await module.render(makeView(token), ctx);
     // Changement d'onglet voulu par l'utilisateur : le focus passe au nouveau contenu (lecteurs d'écran,
     // clavier) ; un changement de période ou un rafraîchissement le laisse où il est.
-    if (focus && token === state.renderToken) container.focus();
+    if (userNavigation && token === state.renderToken) $("content").focus({ preventScroll: true });
   } catch (error) {
     if (token !== state.renderToken || (error instanceof ApiError && error.status === 401)) return;
-    showMessage(container, `Impossible d'afficher l'onglet : ${error.message}`, "error");
+    container.replaceChildren(el("p", { className: "error", attrs: { role: "alert" },
+      text: `Impossible d'afficher l'onglet : ${error.message}` }));
+  } finally {
+    clearTimeout(timer);
+    if (token === state.renderToken) {
+      container.classList.remove("is-loading");
+      container.removeAttribute("aria-busy");
+    }
   }
 }
 
@@ -576,6 +597,10 @@ async function renderCurrent() {
 function showLogin() {
   state.tabs = [];
   state.meta = null;
+  state.lastRoute = null;
+  state.renderToken += 1;             // un affichage en cours n'écrira plus rien
+  document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
+  ["menu", "period-panel", "privacy-menu"].forEach((id) => closePopover($(id)));
   $("app").hidden = true;
   $("tab-container").replaceChildren();
   $("login").hidden = false;
@@ -595,7 +620,9 @@ function setupLogin() {
   $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const error = $("login-error");
+    const button = event.target.querySelector("[type=submit]");
     error.textContent = "";
+    button.disabled = true;
     try {
       await api.post("/login", { password: $("password").value });
       await showApp();
@@ -603,16 +630,24 @@ function setupLogin() {
       if (e instanceof ApiError && e.status === 401) error.textContent = "Mot de passe incorrect.";
       else if (e instanceof ApiError && e.status === 429) error.textContent = "Trop de tentatives. Réessayez dans une minute.";
       else error.textContent = `Connexion impossible : ${e.message}`;
+    } finally {
+      button.disabled = false;
     }
   });
 }
 
+fillIcons();
 setUnauthorizedHandler(showLogin);
 setupLogin();
 setupBar();
+setupUpload();
+setupTheme();
 setupPrivacy();
 setupMenus();
 window.addEventListener("hashchange", () => renderCurrent());
+window.addEventListener("unhandledrejection", (event) => {
+  if (event.reason instanceof StaleRender) event.preventDefault();      // sans conséquence : page déjà remplacée
+});
 showApp().catch((error) => {
   if (!(error instanceof ApiError && error.status === 401)) toast(`Chargement impossible : ${error.message}`, "error", 0);
 });

@@ -1,6 +1,7 @@
-// Onglet « Transactions » : tableau filtrable (texte, catégorie), triable et paginé, avec reclassement.
-// Les filtres vivent dans les paramètres de l'onglet (hash de l'URL) : q, category, sort, page.
-import { el, emptyNote, scopeParams, transactionsTable } from "../ui.js";
+// Onglet « Transactions » : tableau filtrable (texte ou montant, catégorie), triable et paginé, avec reclassement et
+// export CSV. Les filtres vivent dans les paramètres de l'onglet (hash de l'URL) : q, category, sort, page.
+import { icon } from "../icons.js";
+import { amount, el, emptyNote, scopeParams, transactionsTable } from "../ui.js";
 
 export const id = "transactions";
 export const title = "Transactions";
@@ -22,8 +23,8 @@ function filters(ctx, meta, current) {
     ctx.navigate("transactions", params);
   };
 
-  const search = el("input", { type: "search", value: current.q || "", placeholder: "Rechercher un libellé",
-                               attrs: { "aria-label": "Rechercher un libellé" } });
+  const search = el("input", { type: "search", value: current.q || "", placeholder: "Libellé ou montant",
+                               attrs: { "aria-label": "Rechercher un libellé ou un montant", enterkeyhint: "search" } });
   search.addEventListener("change", () => apply({ q: search.value.trim() }));
 
   const category = el("select", { attrs: { "aria-label": "Filtrer par catégorie" } },
@@ -54,6 +55,19 @@ function pager(data, apply) {
   return el("div", { className: "pager" }, prev, el("span", { text: `Page ${data.page} / ${data.pages}` }), next);
 }
 
+/** Nombre d'opérations et sommes de toute la liste filtrée (pas seulement de la page), avec l'export. */
+function summary(data, params) {
+  const query = new URLSearchParams(params);
+  query.delete("page");
+  return el("div", { className: "list-summary" },
+    el("p", {}, el("strong", { text: `${data.total} opération${data.total > 1 ? "s" : ""}` }),
+      Number(data.debits) ? amount(data.debits, "expense") : null,
+      Number(data.credits) ? amount(data.credits, "income") : null),
+    data.total ? el("a", { className: "button", href: `/api/tabs/transactions/export.csv?${query}`,
+      attrs: { download: "" }, title: "Télécharger toute la liste filtrée pour un tableur" },
+    icon("download"), "Exporter (CSV)") : null);
+}
+
 export async function render(container, ctx) {
   const current = {
     q: ctx.params.q || "",
@@ -74,7 +88,7 @@ export async function render(container, ctx) {
 
   container.replaceChildren(
     node,
-    el("p", { className: "muted", text: `${data.total} opération(s)` }),
+    summary(data, params),
     data.items.length
       ? transactionsTable(data.items, { categories: meta.categories, accounts: meta.accounts, reclass })
       : emptyNote("Aucune opération ne correspond."),

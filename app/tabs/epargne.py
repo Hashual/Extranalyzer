@@ -193,4 +193,4 @@ def merge_crypto(body: MergeBody, conn: Annotated[sqlite3.Connection, Depends(ge
     return {"ok": True, "group": group}
 
 
-TAB = Tab("epargne", "Épargne", 40, router)
+TAB = Tab("epargne", "Épargne", 40, router, group="patrimoine")

@@ -471,4 +471,4 @@ def reread_all(request: Request):
     return state.write(transactional(run))
 
 
-TAB = Tab("courses", "Courses", 25, router)
+TAB = Tab("courses", "Courses", 25, router, group="operations")
