@@ -1904,7 +1904,12 @@
     gap: var(--gap);
   }
 
-  .places-cols .place-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr)); }
+  .places-cols {
+    & .place-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr)); }
+    /* Portefeuilles et Bourse : lignes plus longues (gain, origine de la variation). */
+    & .place-cards-wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); }
+    & .wallets-head { margin-block-end: var(--space-m); }
+  }
 
   .place-wrap {
     display: flex;
@@ -1928,8 +1933,6 @@
 
       &:hover { border-color: var(--accent); }
     }
-
-    &.open { outline: 2px solid var(--accent); }
   }
 
   .place-name { color: var(--muted); font-size: 0.9rem; }
@@ -1949,6 +1952,8 @@
   }
 
   .place-info { font-size: var(--text-s); }
+
+  .place-label { min-inline-size: 12rem; overflow-wrap: anywhere; }
 
   .flows {
     & > summary { cursor: pointer; font-weight: 600; }

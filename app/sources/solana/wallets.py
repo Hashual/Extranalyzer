@@ -3,17 +3,21 @@
 Les fonctions n'appellent pas `commit` : l'appelant gère la transaction, comme `app.store.repo`.
 """
 import sqlite3
+from datetime import date
 from decimal import Decimal
 
 from app.classify.categories import clean_name
 from app.classify.savings_target import savings_category_named
 from app.importer.amounts import from_cents
+from app.sources.kraken.history import double_counted
 from app.sources.solana.holdings import SOL_MINT, WalletReading
 from app.store.repo import fold
 
 _B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_INDEX = {c: i for i, c in enumerate(_B58)}
 ERROR_MAX = 200
+END_OF_DAY = "T23:59:59.999999+00:00"        # dernier instant d'un jour, au format de `taken_at`
+END_OF_TIME = "9999"
 HISTORY_MAX = 90           # derniers relevés renvoyés par portefeuille ; la base, elle, les garde tous
 
 
@@ -140,15 +144,18 @@ def _net_deposited(conn: sqlite3.Connection, category_id: int | None) -> tuple[D
     return from_cents(out), from_cents(inc), from_cents(out - inc)
 
 
-def _positions(conn: sqlite3.Connection, snapshot_id: int, hidden: frozenset[str],
-               validators: dict[str, str]) -> tuple[list[dict], int, int]:
-    """Positions du relevé, avec le total et le nombre de positions sans prix, hors jetons masqués."""
+def _positions(conn: sqlite3.Connection, snapshot_id: int, hidden: frozenset[str], validators: dict[str, str],
+               ignored: dict[int, int]) -> tuple[list[dict], int, int]:
+    """Positions du relevé, avec le total et le nombre de positions sans prix, hors jetons masqués et hors positions
+    `ignored` (comptées deux fois, voir `app.sources.kraken.history`)."""
     positions, total_cents, unpriced = [], 0, 0
-    for (kind, mint, symbol, name, amount, decimals, price, source, cents, stake_account, vote_account,
+    for (position_id, kind, mint, symbol, name, amount, decimals, price, source, cents, stake_account, vote_account,
          state) in conn.execute(
-            "SELECT kind, mint, symbol, name, amount, decimals, price_eur, price_source, value_eur_cents,"
+            "SELECT id, kind, mint, symbol, name, amount, decimals, price_eur, price_source, value_eur_cents,"
             " stake_account, vote_account, stake_state FROM wallet_positions WHERE snapshot_id = ? ORDER BY id",
             (snapshot_id,)):
+        if position_id in ignored:
+            continue
         is_hidden = kind == "token" and mint in hidden
         positions.append({"kind": kind, "mint": mint, "symbol": symbol, "name": name, "amount": Decimal(amount),
                           "decimals": decimals, "price_eur": None if price is None else Decimal(price),
@@ -165,7 +172,10 @@ def _positions(conn: sqlite3.Connection, snapshot_id: int, hidden: frozenset[str
     return positions, total_cents, unpriced
 
 
-def overview(conn: sqlite3.Connection) -> dict:
+def overview(conn: sqlite3.Connection, at: date | None = None) -> dict:
+    """Portefeuilles et positions de leur dernier relevé, ou du dernier pris au plus tard le jour `at` (UTC) : même
+    relevé que la carte de l'onglet Épargne, qui donne la valeur en fin de période (`holdings._Snapshots`)."""
+    until = END_OF_TIME if at is None else at.isoformat() + END_OF_DAY
     hidden = hidden_mints(conn)
     validators = dict(conn.execute("SELECT vote_account, label FROM validator_labels").fetchall())
     wallets = []
@@ -177,11 +187,14 @@ def overview(conn: sqlite3.Connection) -> dict:
             row = conn.execute("SELECT name FROM categories WHERE id = ?", (cat_id,)).fetchone()
             cat_name = row[0] if row else None
         deposits, withdrawals, net = _net_deposited(conn, cat_id)
+        twice = double_counted(conn, wid)
         snap = conn.execute("SELECT id FROM wallet_snapshots WHERE wallet_id = ? AND status = 'ok' "
-                            "ORDER BY taken_at DESC, id DESC LIMIT 1", (wid,)).fetchone()
-        positions, total_cents, unpriced = _positions(conn, snap[0], hidden, validators) if snap else ([], None, 0)
-        history = [{"taken_at": t, "total_eur": from_cents(c)} for t, c in conn.execute(
-            "SELECT taken_at, total_eur_cents FROM wallet_snapshots WHERE wallet_id = ? AND status = 'ok' "
+                            "AND taken_at <= ? ORDER BY taken_at DESC, id DESC LIMIT 1", (wid, until)).fetchone()
+        positions, total_cents, unpriced = (_positions(conn, snap[0], hidden, validators, twice.get(snap[0], {}))
+                                            if snap else ([], None, 0))
+        history = [{"taken_at": t, "total_eur": from_cents(c - sum(twice.get(sid, {}).values()))}
+                   for sid, t, c in conn.execute(
+            "SELECT id, taken_at, total_eur_cents FROM wallet_snapshots WHERE wallet_id = ? AND status = 'ok' "
             "AND total_eur_cents IS NOT NULL ORDER BY taken_at DESC, id DESC LIMIT ?", (wid, HISTORY_MAX)).fetchall()]
         wallets.append({"id": wid, "provider": provider, "label": label, "address": address, "category_id": cat_id,
                         "category_name": cat_name, "net_deposited": net, "deposits": deposits,

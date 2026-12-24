@@ -395,6 +395,47 @@ def test_epargne_merges_same_crypto_across_sources(tmp_path):
     assert by_asset["SOL"] == cats["SOL"]["value"] and by_asset["ETH"] == 150_000
 
 
+def _two_readings(conn):
+    """Compte Kraken relevé en novembre (1 500 €) puis en décembre (2 500 €)."""
+    from app.sources.kraken.runtime import ensure_account
+    kraken = ensure_account(conn, "2026-11-01")
+    for taken_at, btc in (("2026-11-30T23:30:00+00:00", 100_000), ("2026-12-20T08:00:00+00:00", 200_000)):
+        w.record_reading(conn, kraken, taken_at, WalletReading(
+            positions=[Position("token", Decimal(1), mint="BTC", symbol="BTC", value_eur_cents=btc),
+                       Position("token", Decimal(1), mint=KNOWN_MINTS["USDC"], symbol="USDC", value_eur_cents=50_000)],
+            total_eur_cents=btc + 50_000, unpriced_count=0))
+    conn.commit()
+
+
+@pytest.mark.parametrize("end, hidden, total", [
+    (date(2026, 12, 31), False, 250_000), (date(2026, 11, 30), False, 150_000), (date(2026, 11, 30), True, 100_000)])
+def test_epargne_positions_add_up_to_the_card(tmp_path, end, hidden, total):
+    """Le détail ouvert depuis une carte est celui du relevé qui donne sa valeur, y compris sur une période passée."""
+    conn = connect(tmp_path / "e.db")
+    _two_readings(conn)
+    w.hide_mint(conn, KNOWN_MINTS["USDC"], hidden)
+    d = h.dashboard(conn, Period(end.replace(day=1), end), date(2026, 12, 24))
+    (place,) = d["places"]
+    (wallet,) = w.overview(conn, d["as_of"])["wallets"]
+    visible = sum(p["value_eur"] for p in wallet["positions"] if not p["hidden"])
+    assert place["value"] == total and visible * 100 == total and wallet["total_eur"] * 100 == total
+
+
+def test_route_wallets_at_a_past_day(tmp_path):
+    client = _app(tmp_path, _kraken())
+    conn = connect(tmp_path / "data" / "extranalyzer.db")
+    _two_readings(conn)
+    conn.close()
+
+    def total(**params):
+        (wallet,) = client.get("/api/tabs/banque/wallets", params=params).json()["wallets"]
+        return wallet["total_eur"], len(wallet["positions"])
+    assert total() == ("2500.00", 2)                         # sans date : dernier relevé (onglet Connexions)
+    assert total(at="2026-11-30") == ("1500.00", 2)
+    assert total(at="2026-10-31") == (None, 0)               # pas encore suivi
+    assert client.get("/api/tabs/banque/wallets", params={"at": "hier"}).status_code == 422
+
+
 # --- valeurs démesurées ----------------------------------------------------------------------------------------
 
 def test_oversized_balance_stays_unpriced(db_path, tmp_path):

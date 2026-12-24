@@ -9,14 +9,15 @@ from itertools import accumulate
 
 from app.analytics.periods import Period
 from app.classify.savings_target import savings_category_for_account
+from app.sources.kraken.history import double_counted
 from app.sources.solana.holdings import SOL_MINT
-from app.sources.solana.wallets import hidden_mints
+from app.sources.solana.wallets import END_OF_DAY, hidden_mints
 
 MAX_DAILY_POINTS = 400
 ASSET_SLICES = 6            # au-delà : les plus petites parts regroupées en « Autres »
-_END_OF_DAY = "T23:59:59.999999+00:00"
 MARKET_PROVIDERS = frozenset({"traderepublic"})     # portefeuilles « Bourse » ; tous les autres sont de la crypto
 MARKET_SLICE = "Bourse"                             # part unique de la Bourse dans la répartition par actif
+OPERATIONS_MAX = 200                                # versements listés sur la page d'un placement
 
 
 def _unsynced_livrets(conn: sqlite3.Connection) -> list[int]:
@@ -133,20 +134,31 @@ def clear_manual_balance(conn: sqlite3.Connection, account_id: int) -> None:
 
 
 class _Snapshots:
-    """Valeur d'un portefeuille jour par jour : dernier relevé `ok` pris au plus tard à la fin du jour (UTC)."""
+    """Valeur d'un portefeuille jour par jour : dernier relevé `ok` pris au plus tard à la fin du jour (UTC), sans les
+    positions comptées deux fois par d'anciens relevés (`ignored`)."""
 
     def __init__(self, conn: sqlite3.Connection, wallet_id: int):
         rows = conn.execute("SELECT taken_at, total_eur_cents, id, unpriced_count FROM wallet_snapshots "
                             "WHERE wallet_id = ? AND status = 'ok' AND total_eur_cents IS NOT NULL "
                             "ORDER BY taken_at, id", (wallet_id,)).fetchall()
+        twice = double_counted(conn, wallet_id)
+        self.ignored = frozenset(i for positions in twice.values() for i in positions)
         self._taken = [r[0] for r in rows]
-        self._rows = rows
+        self._rows = [(t, cents - sum(twice.get(i, {}).values()), i, unpriced) for t, cents, i, unpriced in rows]
         self._visible: dict[int, int] = {}
 
     def at(self, day: date) -> tuple[int, int, int] | None:
         """(valeur, id du relevé, positions sans prix), ou None sans relevé."""
-        i = bisect_right(self._taken, day.isoformat() + _END_OF_DAY) - 1
+        i = bisect_right(self._taken, day.isoformat() + END_OF_DAY) - 1
         return None if i < 0 else (self._rows[i][1], self._rows[i][2], self._rows[i][3])
+
+    def taken_at(self, day: date) -> str | None:
+        """Instant du relevé qui donne la valeur au jour."""
+        i = bisect_right(self._taken, day.isoformat() + END_OF_DAY) - 1
+        return None if i < 0 else self._taken[i]
+
+    def first_day(self) -> date | None:
+        return date.fromisoformat(self._taken[0][:10]) if self._taken else None
 
     def value(self, day: date) -> int | None:
         found = self.at(day)
@@ -159,11 +171,12 @@ class _Snapshots:
         found = self.at(day)
         if found is None:
             return None
-        rows = conn.execute("SELECT kind, mint, value_eur_cents FROM wallet_positions WHERE snapshot_id = ?",
+        rows = conn.execute("SELECT id, kind, mint, value_eur_cents FROM wallet_positions WHERE snapshot_id = ?",
                             (found[1],)).fetchall()
         if not rows:
             return found
-        visible = [cents for kind, mint, cents in rows if not (kind == "token" and mint in hidden)]
+        visible = [cents for i, kind, mint, cents in rows
+                   if not (kind == "token" and mint in hidden) and i not in self.ignored]
         return sum(c for c in visible if c is not None), found[1], sum(1 for c in visible if c is None)
 
     def visible_value(self, conn: sqlite3.Connection, day: date, hidden: frozenset[str]) -> int | None:
@@ -268,17 +281,18 @@ GROUP_NAME_MAX = 40
 GROUP_PREFIX = "group:"     # clé d'un groupe dans crypto_categories
 
 
-def _crypto_assets(conn: sqlite3.Connection, snapshot_ids: list[int], hidden: frozenset[str]) -> dict[str, dict]:
+def _crypto_assets(conn: sqlite3.Connection, snapshot_ids: list[int], hidden: frozenset[str],
+                   ignored: frozenset[int]) -> dict[str, dict]:
     """Actifs des relevés retenus, additionnés tous portefeuilles confondus : clé → {name, value}.
 
     Clé : SOL_KEY pour le SOL (disponible ou en staking), l'adresse du jeton (mint) sinon ; pour Kraken, l'adresse
     Solana de la même crypto quand elle est connue, sinon son symbole (voir app.sources.kraken.holdings)."""
     assets: dict[str, dict] = {}
     for snapshot_id in snapshot_ids:
-        for kind, mint, symbol, cents in conn.execute(
-                "SELECT kind, mint, symbol, value_eur_cents FROM wallet_positions WHERE snapshot_id = ?",
+        for i, kind, mint, symbol, cents in conn.execute(
+                "SELECT id, kind, mint, symbol, value_eur_cents FROM wallet_positions WHERE snapshot_id = ?",
                 (snapshot_id,)):
-            if cents is None or (kind == "token" and mint in hidden):
+            if cents is None or i in ignored or (kind == "token" and mint in hidden):
                 continue
             if kind == "sol" or (kind == "stake" and _is_sol(mint)):
                 key, name = SOL_KEY, "SOL"
@@ -290,11 +304,12 @@ def _crypto_assets(conn: sqlite3.Connection, snapshot_ids: list[int], hidden: fr
     return assets
 
 
-def crypto_categories(conn: sqlite3.Connection, snapshot_ids: list[int], hidden: frozenset[str]) -> list[dict]:
+def crypto_categories(conn: sqlite3.Connection, snapshot_ids: list[int], hidden: frozenset[str],
+                      ignored: frozenset[int] = frozenset()) -> list[dict]:
     """Répartition des cryptos par catégorie : un actif seul, ou un groupe que l'utilisateur a formé (« Altcoins »,
     ou une fusion comme WBTC + BTC sous « BTC »). La clé d'un groupe est GROUP_PREFIX + son nom : elle ne se
     confond jamais avec un actif nommé pareil (le BTC de Kraken a pour clé « BTC »)."""
-    assets = _crypto_assets(conn, snapshot_ids, hidden)
+    assets = _crypto_assets(conn, snapshot_ids, hidden, ignored)
     groups = dict(conn.execute("SELECT asset_key, group_name FROM crypto_groups"))
     categories: dict[str, dict] = {}
     for key, asset in assets.items():
@@ -363,12 +378,71 @@ def _change(end: int | None, before: int | None) -> int | None:
     return None if end is None or before is None else end - before
 
 
+def _rate(gap: int | None, deposited: int | None) -> float | None:
+    """Gain rapporté au net versé ; None si rien n'est versé (ou si l'on a retiré plus que versé)."""
+    return None if gap is None or not deposited or deposited < 0 else round(gap / deposited, 4)
+
+
+_WALLETS = "SELECT id, label, savings_category_id, provider, last_sync_at, last_error FROM wallets"
+
+
+def _wallet_place(conn: sqlite3.Connection, row: tuple, as_of: date, before: date,
+                  hidden: frozenset[str]) -> tuple[dict, _Snapshots, tuple[int, int, int] | None]:
+    """Portefeuille ou compte boursier (ligne de _WALLETS) vu à `as_of`, ses relevés et celui qui donne sa valeur.
+
+    La variation depuis `before` se partage entre l'argent versé (`deposited_period`) et le marché (`market_change`)."""
+    wallet_id, label, category_id, provider, last_sync_at, last_error = row
+    snaps = _Snapshots(conn, wallet_id)
+    market = provider in MARKET_PROVIDERS
+    if market:      # titres et espèces jamais masqués ; une position sans cours, valorisée au prix d'achat,
+        found, past = snaps.at(as_of), snaps.at(before)      # est comptée dans l'unpriced_count du relevé
+    else:
+        found, past = snaps.visible_at(conn, as_of, hidden), snaps.visible_at(conn, before, hidden)
+    value = None if found is None else found[0]
+    change = _change(value, None if past is None else past[0])
+    deposited = None if category_id is None else _deposited(conn, category_id, as_of)
+    deposited_period = None if category_id is None else deposited - _deposited(conn, category_id, before)
+    gap = _change(value, deposited)
+    return ({"kind": "market" if market else "wallet", "provider": provider, "id": wallet_id, "name": label,
+             "category_id": category_id, "value": value, "change": change, "deposited": deposited, "gap": gap,
+             "gap_rate": _rate(gap, deposited), "deposited_period": deposited_period,
+             "market_change": _change(change, deposited_period), "unknown": value is None,
+             "read_at": snaps.taken_at(as_of),                              # relevé qui donne la valeur affichée
+             "last_sync_at": last_sync_at, "last_error": last_error},       # dernière actualisation (réussie, échec)
+            snaps, found)
+
+
+def wallet_detail(conn: sqlite3.Connection, wallet_id: int, period: Period, today: date) -> dict | None:
+    """Page d'un placement : sa carte, sa valeur face au net versé depuis le premier versement ou relevé, et ses
+    versements, jusqu'à la fin de la période. None si le portefeuille n'existe pas."""
+    row = conn.execute(f"{_WALLETS} WHERE id = ?", (wallet_id,)).fetchone()
+    if row is None:
+        return None
+    as_of, hidden = min(period.end, today), hidden_mints(conn)
+    place, snaps, _ = _wallet_place(conn, row, as_of, period.start - timedelta(days=1), hidden)
+    operations = [] if place["category_id"] is None else conn.execute(
+        "SELECT t.id, t.op_date, t.label, a.label, -t.amount_cents FROM transactions t "
+        "JOIN accounts a ON a.id = t.account_id WHERE t.category_id = ? AND t.mirror_of IS NULL AND t.op_date <= ? "
+        "ORDER BY t.op_date, t.id", (place["category_id"], as_of.isoformat())).fetchall()
+    days, total = [o[1] for o in operations], [0, *accumulate(o[4] for o in operations)]
+    first = min((d for d in (snaps.first_day(), date.fromisoformat(days[0]) if days else None) if d), default=None)
+    masked = frozenset() if place["kind"] == "market" else hidden
+    return {"as_of": as_of, "place": place, "tracked_since": snaps.first_day(),
+            "series": [] if first is None else [
+                {"date": day, "value": snaps.visible_value(conn, day, masked),
+                 "deposited": None if place["category_id"] is None else total[bisect_right(days, day.isoformat())]}
+                for day in _sample_days(first, as_of)],
+            "operations": [{"id": i, "date": day, "label": label, "account": account, "amount": cents}
+                           for i, day, label, account, cents in operations[:-OPERATIONS_MAX - 1:-1]],
+            "operations_total": len(operations)}
+
+
 def dashboard(conn: sqlite3.Connection, period: Period, today: date) -> dict:
     as_of = min(period.end, today)
     before = period.start - timedelta(days=1)
     hidden = hidden_mints(conn)
     places, savings_values, wallet_places, retained = [], [], [], []
-    market_places, market_unpriced = [], 0
+    market_places, market_unpriced, ignored = [], 0, frozenset()
     for account_id, label in conn.execute("SELECT id, label FROM accounts WHERE kind = 'savings' ORDER BY id"):
         ledger = _Ledger(conn, account_id)
         value = ledger.value(as_of)
@@ -378,26 +452,15 @@ def dashboard(conn: sqlite3.Connection, period: Period, today: date) -> dict:
                        "value": value, "change": _change(value, ledger.value(before)),
                        "deposited": None, "gap": None, "unknown": value is None,
                        "balance_source": ledger.source(as_of), "balance_as_of": ledger.as_of(as_of)})
-    for wallet_id, label, category_id, provider, last_sync_at, last_error in conn.execute(
-            "SELECT id, label, savings_category_id, provider, last_sync_at, last_error FROM wallets ORDER BY id"):
-        snaps = _Snapshots(conn, wallet_id)
-        market = provider in MARKET_PROVIDERS
-        if market:      # titres et espèces jamais masqués ; une position sans cours, valorisée au prix d'achat,
-            found, past = snaps.at(as_of), snaps.at(before)      # est comptée dans l'unpriced_count du relevé
-        else:
-            found, past = snaps.visible_at(conn, as_of, hidden), snaps.visible_at(conn, before, hidden)
-        value = None if found is None else found[0]
-        deposited = None if category_id is None else _deposited(conn, category_id, as_of)
+    for row in conn.execute(f"{_WALLETS} ORDER BY id").fetchall():
+        place, snaps, found = _wallet_place(conn, row, as_of, before, hidden)
+        market = place["kind"] == "market"
+        ignored |= snaps.ignored
         if found is not None:
             if market:
                 market_unpriced += found[2]
             else:
                 retained.append(found)
-        place = {"kind": "market" if market else "wallet", "provider": provider, "id": wallet_id, "name": label,
-                 "category_id": category_id, "value": value,
-                 "change": _change(value, None if past is None else past[0]), "deposited": deposited,
-                 "gap": None if value is None or deposited is None else value - deposited, "unknown": value is None,
-                 "last_sync_at": last_sync_at, "last_error": last_error}     # dernière actualisation (réussie, échec)
         (market_places if market else wallet_places).append(place)
         places.append(place)
 
@@ -407,6 +470,9 @@ def dashboard(conn: sqlite3.Connection, period: Period, today: date) -> dict:
     comparable = [p for p in wallet_places if p["value"] is not None and p["deposited"] is not None]
     crypto_deposited = _sum_known([p["deposited"] for p in comparable])       # même ensemble que compared_value
     compared_value = _sum_known([p["value"] for p in comparable])
+    crypto_gap = _change(compared_value, crypto_deposited)
+    # Part du marché : seulement si elle est connue partout, sinon la somme n'aurait pas de sens.
+    split = bool(comparable) and all(p["market_change"] is not None for p in comparable)
     compared_partial = len(comparable) < sum(1 for v in wallet_values if v is not None)
     market_values = [p["value"] for p in market_places]
     market_value = _sum_known(market_values)
@@ -416,7 +482,7 @@ def dashboard(conn: sqlite3.Connection, period: Period, today: date) -> dict:
     changes = [p["change"] for p in known if p["change"] is not None]
     scope = None if not changes else ("all" if len(changes) == len(known) else "partial")
 
-    categories = crypto_categories(conn, [snapshot_id for _, snapshot_id, _ in retained], hidden)
+    categories = crypto_categories(conn, [snapshot_id for _, snapshot_id, _ in retained], hidden, ignored)
     by_asset: dict[str, int] = {}
     if savings_value is not None and savings_value > 0:
         by_asset["Livrets"] = savings_value
@@ -436,8 +502,9 @@ def dashboard(conn: sqlite3.Connection, period: Period, today: date) -> dict:
                    "unread_count": sum(1 for v in wallet_values if v is None),
                    "unpriced_count": sum(unpriced for _, _, unpriced in retained), "deposited": crypto_deposited,
                    "compared_value": compared_value, "compared_partial": compared_partial,
-                   "gap": None if compared_value is None or crypto_deposited is None
-                   else compared_value - crypto_deposited,
+                   "gap": crypto_gap, "gap_rate": _rate(crypto_gap, crypto_deposited),
+                   "deposited_period": sum(p["deposited_period"] for p in comparable) if split else None,
+                   "market_change": sum(p["market_change"] for p in comparable) if split else None,
                    "tracked_since": crypto_tracked_since(conn)},
         "market": {"value": market_value, "count": len(market_places),
                    "unread_count": sum(1 for v in market_values if v is None), "unpriced_count": market_unpriced,
