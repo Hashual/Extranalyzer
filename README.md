@@ -246,8 +246,7 @@ backups. It is never written to the database, logged or displayed again; it can 
 from the same section. The container must be able to reach `https://mainnet.helius-rpc.com` outbound.
 Scheduled refresh follows `SYNC_HOURS` (defaults to 12; 0 disables it).
 
-For each past day (UTC), only the last usable reading of a wallet is kept, along with thirty days of errors.
-The charts use one point per day: nothing visible is lost, and the database stops growing with every refresh.
+Every reading is kept in the database. The charts use the last one of each day (UTC).
 
 **Administrator variant (optional)**: provide the key as a Docker secret. It then takes precedence over
 the key entered in the interface, which can no longer change it.
@@ -409,13 +408,12 @@ revoke these credentials with each service: changing the application's password 
 ## Updating
 
 - **Update to the version with the Analyses, Abonnements and Bilan annuel tabs**: make a backup first (see
-  above). At the first startup and refresh, the application corrects existing data:
-  - operations wrongly paired as internal transfers (a cash withdrawal or a card payment of the same amount
-    as a deposit on a savings account) are separated. Some may reappear in "À classer", and the totals of past
-    months may change: the new ones are right. If you feed a savings account by direct debit ("PRLV"), these
-    debits are separated too: classify one of them in "Épargne" with a rule, and all are paired again. If a real
-    transfer to a savings account stays in "À classer", classify it in that account: the totals are then right.
-  - wallet readings are reduced to one per past day; this cannot be undone.
+  above). At the first startup, the application separates operations wrongly paired as internal transfers (a cash
+  withdrawal or a card payment of the same amount as a deposit on a savings account). Some may reappear in
+  "À classer", and the totals of past months may change: the new ones are right. If you feed a savings account
+  by direct debit ("PRLV"), these debits are separated too: classify one of them in "Épargne" with a rule, and
+  all are paired again. If a real transfer to a savings account stays in "À classer", classify it in that
+  account: the totals are then right.
 
   Copy the new `docker-compose.yml` to the Pi **only if** you open the application by a public name: it passes
   `ALLOWED_HOSTS` (see "Deploying"). On each device, the page reloads itself once at the first opening.

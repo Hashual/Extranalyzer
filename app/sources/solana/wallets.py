@@ -14,8 +14,7 @@ from app.store.repo import fold
 _B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_INDEX = {c: i for i, c in enumerate(_B58)}
 ERROR_MAX = 200
-HISTORY_MAX = 90           # relevés renvoyés par portefeuille : un par jour après la purge, soit trois mois environ
-ERRORS_KEPT_DAYS = 30
+HISTORY_MAX = 90           # derniers relevés renvoyés par portefeuille ; la base, elle, les garde tous
 
 
 class WalletError(ValueError):
@@ -119,24 +118,7 @@ def record_reading(conn: sqlite3.Connection, wallet_id: int, taken_at: str, read
           None if p.price_eur is None else str(p.price_eur), p.price_source, p.value_eur_cents,
           p.stake_account, p.vote_account, p.stake_state) for p in reading.positions])
     conn.execute("UPDATE wallets SET last_sync_at = ?, last_error = NULL WHERE id = ?", (taken_at, wallet_id))
-    _purge(conn, wallet_id, taken_at)
     return snap
-
-
-def _purge(conn: sqlite3.Connection, wallet_id: int, taken_at: str) -> None:
-    """Supprime les relevés que plus rien ne lit : ceux des jours (UTC) passés autres que le dernier utilisable du jour,
-    seul retenu par les courbes (`app.analytics.holdings._Snapshots`), et les erreurs anciennes.
-
-    Le jour de `taken_at` n'est jamais touché. Un relevé sans total n'est pas utilisable : il ne fait supprimer aucun
-    autre. Les positions suivent en cascade. Pas de VACUUM, qui réécrirait toute la base sur la carte SD : des pages
-    restent à moitié vides, la base grossit d'un tiers moins vite (deux relevés par jour), pas de moitié."""
-    conn.execute(
-        "DELETE FROM wallet_snapshots WHERE id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER "
-        "(PARTITION BY substr(taken_at, 1, 10) ORDER BY taken_at DESC, id DESC) AS rank FROM wallet_snapshots "
-        "WHERE wallet_id = ? AND status = 'ok' AND total_eur_cents IS NOT NULL AND taken_at < substr(?, 1, 10)) "
-        "WHERE rank > 1)", (wallet_id, taken_at))
-    conn.execute("DELETE FROM wallet_snapshots WHERE wallet_id = ? AND status = 'error' AND taken_at < date(?, ?)",
-                 (wallet_id, taken_at, f"-{ERRORS_KEPT_DAYS} days"))
 
 
 def record_error(conn: sqlite3.Connection, wallet_id: int, taken_at: str, message: str) -> int:
