@@ -66,8 +66,8 @@ UPLOAD_PATHS = frozenset({"/api/upload", "/api/tabs/courses/upload"})     # dép
 # Suffixes qu'Internet ne peut pas attribuer : le nom vient du réseau local.
 LOCAL_SUFFIXES = (".localhost", ".local", ".lan", ".home", ".internal", ".home.arpa")
 SECURITY_HEADERS = {
-    # form-action : les formulaires partent tous par fetch ; si le JavaScript ne se charge pas, le navigateur
-    # mettrait sinon le mot de passe dans l'adresse.
+    # form-action : les formulaires partent tous par fetch. Si le JavaScript ne se charge pas, un envoi direct par le
+    # navigateur n'aboutirait à rien et, sans method="post", mettrait la saisie dans l'adresse.
     "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
                                "form-action 'none'",
     "Cross-Origin-Resource-Policy": "same-origin",

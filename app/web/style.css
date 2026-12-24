@@ -225,6 +225,7 @@
 
     & h1 { margin: 0 0 var(--space-m); font-size: 1.4rem; }
     & .logo { inline-size: 3rem; block-size: 3rem; }
+    & input[readonly] { color: var(--muted); }
     & .error { margin: 0; }
     & .error:empty { display: none; }
   }
