@@ -519,6 +519,58 @@ def test_static_shell_is_served(settings):
         assert c.get(path).status_code == 200, path
 
 
+def _login_form_fields(html):
+    """Attributs du <form id="login-form">, de ses champs et de ses libellés, tels qu'un gestionnaire de mots de passe
+    les lit."""
+    from html.parser import HTMLParser
+
+    class Collector(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.form, self.fields, self.inside = None, [], False
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "form" and attrs.get("id") == "login-form":
+                self.form, self.inside = attrs, True
+            elif self.inside and tag in ("input", "button", "label"):
+                self.fields.append((tag, attrs))
+
+        def handle_endtag(self, tag):
+            if tag == "form":
+                self.inside = False
+
+    parser = Collector()
+    parser.feed(html)
+    return parser.form, parser.fields
+
+
+def test_login_form_is_detectable_by_password_managers(settings):
+    """Bitwarden et consorts veulent un vrai formulaire POST, un identifiant et un mot de passe étiquetés."""
+    html = _client(settings).get("/").text
+    assert 'autocomplete="off"' not in html
+    form, fields = _login_form_fields(html)
+    assert form is not None and form.get("method") == "post" and form.get("action") == "/api/login"
+    inputs = {a.get("autocomplete"): a for tag, a in fields if tag == "input"}
+    username, password = inputs.get("username"), inputs.get("current-password")
+    assert username and username.get("type") == "text" and username.get("name") == "username"
+    assert username.get("id") and username.get("value") and "readonly" in username and "hidden" not in username
+    assert password and password.get("type") == "password"
+    assert password.get("name") == "password" and password.get("id") == "password"
+    assert {username["id"], password["id"]} <= {a.get("for") for tag, a in fields if tag == "label"}
+    assert any(tag == "button" and a.get("type") == "submit" for tag, a in fields)
+
+
+def test_login_form_sent_by_the_browser_itself_is_refused(settings):
+    """Sans JavaScript, le navigateur enverrait le formulaire lui-même : la CSP l'en empêche, et le serveur, qui n'attend
+    que du JSON, n'ouvre pas de session et ne recopie pas le mot de passe."""
+    c = _client(settings)
+    assert "form-action 'none'" in c.get("/").headers["content-security-policy"]
+    r = c.post("/api/login", data={"username": "extranalyzer", "password": PASSWORD})
+    assert 400 <= r.status_code < 500 and "set-cookie" not in r.headers
+    assert PASSWORD not in r.text
+
+
 def test_courses_tab_module_is_served(settings):
     js = _client(settings).get("/static/tabs/courses.js").text
     assert 'export const id = "courses"' in js and 'export const title = "Courses"' in js

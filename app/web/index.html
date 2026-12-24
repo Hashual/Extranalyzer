@@ -36,9 +36,13 @@
   </div>
 
   <div id="login" class="login" hidden>
-    <form id="login-form" class="login-card" aria-labelledby="login-title">
+    <form id="login-form" name="login" class="login-card" method="post" action="/api/login" aria-labelledby="login-title">
       <span class="logo" data-icon="logo"></span>
       <h1 id="login-title">Extranalyzer</h1>
+      <!-- Identifiant fixe, ignoré par le serveur : sans lui, ni method ni action, les gestionnaires de mots de passe
+           (Bitwarden…) ne reconnaissent pas le formulaire. L'envoi reste fait par app.js. -->
+      <label for="username">Identifiant</label>
+      <input id="username" name="username" type="text" autocomplete="username" value="extranalyzer" readonly>
       <label for="password">Mot de passe</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required
              aria-describedby="login-error">
