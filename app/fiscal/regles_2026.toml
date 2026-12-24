@@ -1,0 +1,630 @@
+# Règles fiscales de l'onglet « Fiscalité » : revenus 2026, à déclarer en 2027.
+#
+# Mise à jour chaque année
+#   1. Copier ce fichier en regles_<année des revenus>.toml : l'application prend le plus récent.
+#   2. Relire chaque adresse de [sources], corriger les fiches qui la citent, PUIS changer `checked_on`. Une fiche affiche
+#      la date la plus ancienne de ses sources : ne jamais changer une date sans avoir relu la page.
+#   3. Régler l'année, l'ouverture de la déclaration (`recheck_from`) et l'année des formulaires (`boxes_from`).
+#   4. Lancer les tests : tests/test_fiscal_rules.py refuse un fichier incohérent.
+#
+# Rien ne s'écrit de mémoire : ce qui n'a pas été lu sur une page officielle reste absent, ou la fiche porte `uncertain`.
+# Les conditions `applies` et les faits tirés des données sont calculés dans app/fiscal/facts.py.
+
+income_year = 2026
+declared_in = 2027
+recheck_from = 2027-04-01      # ouverture annoncée : les formulaires de 2027 seront publiés, tout est à relire
+old_after_days = 180
+boxes_from = 2026              # les cases ci-dessous viennent des formulaires 2026 (revenus 2025)
+
+# --- Sources : page, mise à jour annoncée par la page, jour où elle a été relue pour ce fichier --------------------
+
+[sources.sp-dates]
+title = "Quelle est la date limite pour faire sa déclaration de revenus ?"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F359"
+updated = 2026-11-20
+checked_on = 2026-12-24
+
+[sources.sp-placements]
+title = "Revenus d'épargne et de placement"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F2613"
+updated = 2026-04-15
+checked_on = 2026-12-24
+
+[sources.sp-prelevements]
+title = "Prélèvements sociaux sur les revenus du patrimoine et de placements"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F2329"
+updated = 2026-06-30
+checked_on = 2026-12-24
+
+[sources.sp-plus-values]
+title = "Plus-values sur valeurs mobilières"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F21618"
+updated = 2026-04-15
+checked_on = 2026-12-24
+
+[sources.sp-pea]
+title = "Comment sont imposés les revenus d'un PEA ?"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F22449"
+updated = 2026-04-15
+checked_on = 2026-12-24
+
+[sources.sp-comptes-etranger]
+title = "Doit-on déclarer les comptes ouverts à l'étranger ?"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F34342"
+updated = 2026-07-09
+checked_on = 2026-12-24
+
+[sources.sp-case-8uu]
+title = "Avez-vous bien déclaré vos comptes domiciliés à l'étranger ?"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/actualites/A18891"
+updated = 2026-05-18
+checked_on = 2026-12-24
+
+[sources.notice-3916]
+title = "Notice du formulaire 3916 - 3916 bis (dernière version accessible : 2023)"
+publisher = "impots.gouv.fr"
+url = "https://static.impots.gouv.fr/tdir/static/2026-03-30T16:36:08Z/aide/notices/notices2023/3916/notice3916.pdf"
+checked_on = 2026-12-24
+
+[sources.notice-2086]
+title = "Notice du formulaire 2086 (revenus 2025)"
+publisher = "impots.gouv.fr"
+url = "https://static.impots.gouv.fr/tdir/static/2026-03-30T16:36:08Z/aide/notices/notices2025/2086/notice2086.pdf"
+checked_on = 2026-12-24
+
+[sources.bofip-crypto-champ]
+title = "Cession d'actifs numériques : champ d'application (BOI-RPPM-PVBMC-30-10)"
+publisher = "BOFiP-Impôts"
+url = "https://bofip.impots.gouv.fr/bofip/11967-PGP.html/identifiant=BOI-RPPM-PVBMC-30-10-20190902"
+updated = 2019-09-02
+checked_on = 2026-12-24
+
+[sources.bofip-crypto-obligations]
+title = "Cession d'actifs numériques : obligations déclaratives (BOI-RPPM-PVBMC-30-30)"
+publisher = "BOFiP-Impôts"
+url = "https://bofip.impots.gouv.fr/bofip/11969-PGP.html/identifiant=BOI-RPPM-PVBMC-30-30-20240423"
+updated = 2024-04-23
+checked_on = 2026-12-24
+
+[sources.bofip-minage]
+title = "Bénéfices non commerciaux : minage (BOI-BNC-CHAMP-10-10-20-40, § 1080)"
+publisher = "BOFiP-Impôts"
+url = "https://bofip.impots.gouv.fr/bofip/2824-PGP.html/identifiant=BOI-BNC-CHAMP-10-10-20-40-20230628"
+updated = 2023-06-28
+checked_on = 2026-12-24
+
+[sources.bofip-ifu]
+title = "Obligations des intermédiaires financiers (BOI-RPPM-PVBMI-40-30)"
+publisher = "BOFiP-Impôts"
+url = "https://bofip.impots.gouv.fr/bofip/4217-PGP.html/identifiant=BOI-RPPM-PVBMI-40-30-20230621"
+updated = 2023-06-21
+checked_on = 2026-12-24
+
+[sources.bofip-livrets]
+title = "Intérêts exonérés : livrets et épargne-logement (BOI-RPPM-RCM-10-10-50)"
+publisher = "BOFiP-Impôts"
+url = "https://bofip.impots.gouv.fr/bofip/857-PGP.html/identifiant=BOI-RPPM-RCM-10-10-50-20220317"
+updated = 2022-03-17
+checked_on = 2026-12-25
+
+[sources.bdf-livrets]
+title = "Épargne réglementée : cadre juridique (rapport annuel 2025)"
+publisher = "Banque de France"
+url = "https://www.banque-france.fr/system/files/2026-07/ER2025_A4_Cadre-juridique.pdf"
+checked_on = 2026-12-25
+
+[sources.simu-placements]
+title = "Simulateur officiel 2026 : revenus de capitaux mobiliers"
+publisher = "impots.gouv.fr"
+url = "https://simulateur-ir-ifi.impots.gouv.fr/calcul_impot/2026/aides/capitaux_mobiliers.htm"
+checked_on = 2026-12-25
+
+[sources.simu-gains]
+title = "Simulateur officiel 2026 : plus-values et gains divers"
+publisher = "impots.gouv.fr"
+url = "https://simulateur-ir-ifi.impots.gouv.fr/calcul_impot/2026/aides/gains.htm"
+checked_on = 2026-12-25
+
+[sources.simu-reductions]
+title = "Simulateur officiel 2026 : réductions et crédits d'impôt"
+publisher = "impots.gouv.fr"
+url = "https://simulateur-ir-ifi.impots.gouv.fr/calcul_impot/2026/aides/reductions.htm"
+checked_on = 2026-12-25
+
+[sources.sp-livret-jeune]
+title = "Livret jeune"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F2904"
+updated = 2026-08-01
+checked_on = 2026-12-25
+
+[sources.sp-dons]
+title = "Dons aux associations et organismes d'intérêt général"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F426"
+updated = 2026-04-15
+checked_on = 2026-12-24
+
+[sources.sp-garde]
+title = "Frais de garde d'enfant hors du domicile"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F8"
+updated = 2026-04-15
+checked_on = 2026-12-24
+
+[sources.sp-domicile]
+title = "Crédit d'impôt pour l'emploi d'un salarié à domicile"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F12"
+updated = 2026-04-15
+checked_on = 2026-12-24
+
+[sources.sp-syndicat]
+title = "Versement de cotisations syndicales"
+publisher = "Service-Public.gouv.fr"
+url = "https://www.service-public.gouv.fr/particuliers/vosdroits/F1"
+updated = 2026-04-15
+checked_on = 2026-12-24
+
+[sources.urssaf]
+title = "Bénéficier d'un avantage fiscal (crédit d'impôt)"
+publisher = "Urssaf"
+url = "https://www.urssaf.fr/accueil/particulier/particulier-employeur/avantage-fiscal-credit-impot.html"
+updated = 2026-07-07
+checked_on = 2026-12-24
+
+[sources.kraken-contrat]
+title = "Conditions de Kraken pour l'Espace économique européen"
+publisher = "Kraken"
+official = false
+url = "https://www.kraken.com/legal/eea-terms"
+updated = 2026-12-16
+checked_on = 2026-12-24
+
+[sources.kraken-export]
+title = "Exporter l'historique de votre compte Kraken"
+publisher = "Kraken"
+official = false
+url = "https://support.kraken.com/articles/208267878-how-to-export-your-account-history"
+updated = 2026-12-14
+checked_on = 2026-12-24
+
+[sources.tr-contrat]
+title = "Contrat client Trade Republic pour la France (annexe 13)"
+publisher = "Trade Republic"
+official = false
+url = "https://assets.traderepublic.com/assets/files/CA_FR-en-fr.pdf"
+updated = 2026-12-03
+checked_on = 2026-12-24
+
+# --- Dates utiles --------------------------------------------------------------------------------------------------
+
+[[calendar]]
+title = "Attestations des banques et courtiers (IFU)"
+when = "avant le 16 février 2027"
+detail = "Les établissements doivent transmettre aux impôts, avant le 16 février, les opérations sur titres de l'année précédente. Votre exemplaire arrive en général dans votre espace client."
+sources = ["bofip-ifu"]
+
+[[calendar]]
+title = "Ouverture de la déclaration"
+when = "avril 2027"
+detail = "Le jour exact n'est pas encore publié."
+sources = ["sp-dates"]
+
+[[calendar]]
+title = "Dates limites"
+when = "pas encore publiées"
+detail = "Elles changent chaque année. La page officielle donnera celle de votre département."
+sources = ["sp-dates"]
+
+# --- Comptes à l'étranger et cryptos ----------------------------------------------------------------------------------
+
+[[topics]]
+id = "compte-kraken"
+title = "Compte Kraken"
+applies = "kraken"
+group = "declare"
+form = "Formulaire 3916 - 3916 bis"
+summary = "Un compte de cryptos ouvert, détenu, utilisé ou fermé à l'étranger se déclare chaque année, même sans vente ni gain. Kraken sert ses clients européens depuis des sociétés étrangères (Irlande, et Chypre pour certains services)."
+unknown = ["la société exacte qui tient votre compte, et le numéro de ce compte"]
+check = [
+  "le nom et l'adresse de la société, dans les conditions que vous avez acceptées : pour les cryptos, le contrat actuel cite Payward Europe Solutions Limited, 70 Sir John Rogerson's Quay, Dublin 2, Irlande",
+  "si vous y gardez aussi des euros : le contrat cite une autre société irlandaise, Payward Ireland Limited, agréée pour la monnaie électronique. Demandez aux impôts s'il faut une deuxième fiche",
+]
+warning = "Compte de cryptos non déclaré : amende de 750 €, ou de 1 500 € si sa valeur a dépassé 50 000 € à un moment de l'année."
+sources = ["sp-comptes-etranger", "sp-case-8uu", "bofip-crypto-obligations", "notice-3916", "kraken-contrat"]
+boxes = [
+  { code = "8UU", label = "Vous avez un compte à l'étranger (case à cocher)", source = "sp-case-8uu" },
+]
+documents = [
+  { name = "Fiche 3916 - 3916 bis", where = "À remplir avec la déclaration, après avoir coché la case 8UU ; une fiche par compte.", when = "à l'ouverture de la déclaration, en avril 2027", url = "https://www.service-public.gouv.fr/particuliers/vosdroits/R40394" },
+]
+
+[[topics]]
+id = "compte-iban-etranger"
+title = "Compte bancaire à l'étranger"
+applies = "foreign_iban"
+group = "declare"
+form = "Formulaire 3916 - 3916 bis"
+summary = "Un compte dont l'IBAN ne commence pas par FR se déclare chaque année comme compte étranger, même s'il est vide."
+unknown = ["si vous avez d'autres comptes que ceux reliés à l'appli"]
+check = ["le nom et l'adresse de la banque, et la date d'ouverture du compte"]
+warning = "Compte non déclaré : amende de 1 500 € par compte."
+sources = ["sp-comptes-etranger", "sp-case-8uu"]
+boxes = [
+  { code = "8UU", label = "Vous avez un compte à l'étranger (case à cocher)", source = "sp-case-8uu" },
+]
+documents = [
+  { name = "Relevé d'identité bancaire (RIB)", where = "Dans l'espace client de la banque concernée.", when = "toute l'année" },
+]
+
+[[topics]]
+id = "compte-trade-republic"
+title = "Compte Trade Republic : français ou allemand ?"
+applies = "traderepublic"
+group = "check"
+form = "Formulaire 3916 - 3916 bis"
+summary = "Trade Republic est une banque allemande qui a une succursale en France. Votre compte est français si votre IBAN commence par FR, étranger s'il commence par DE. Un compte étranger se déclare chaque année."
+unknown = ["votre IBAN Trade Republic"]
+check = ["votre IBAN, dans les réglages de l'application Trade Republic"]
+warning = "Compte étranger non déclaré : amende de 1 500 €."
+sources = ["sp-comptes-etranger", "sp-case-8uu", "tr-contrat"]
+question = "En 2026, votre IBAN Trade Republic commençait par…"
+options = [
+  { value = "fr", label = "FR toute l'année", group = "nothing", note = "Compte français : rien à déclarer pour le compte lui-même. Ses revenus se déclarent quand même." },
+  { value = "de", label = "DE", group = "declare", note = "Compte allemand : une fiche 3916 est à remplir." },
+  { value = "changed", label = "DE puis FR", group = "declare", note = "Le compte allemand a été utilisé en 2026 : déclarez-le une dernière fois." },
+]
+boxes = [
+  { code = "8UU", label = "Vous avez un compte à l'étranger (case à cocher)", source = "sp-case-8uu" },
+]
+documents = [
+  { name = "Relevé d'identité bancaire (RIB)", where = "Dans l'application Trade Republic, avec les informations de votre compte.", when = "toute l'année" },
+]
+
+[[topics]]
+id = "cryptos-trade-republic"
+title = "Cryptos chez Trade Republic"
+applies = "traderepublic"
+group = "check"
+form = "Formulaire 3916 - 3916 bis"
+summary = "D'après le contrat de Trade Republic, les services crypto ne passent pas par la succursale française, même avec un IBAN FR."
+uncertain = "Interprétation : le contrat laisse penser que ce compte de cryptos est tenu en Allemagne, donc à déclarer. Aucun texte officiel ne traite ce cas."
+unknown = ["si vous avez des cryptos chez Trade Republic : l'appli ne lit que vos titres et vos espèces"]
+check = ["auprès du service client de Trade Republic, le pays où vos cryptos sont conservées"]
+sources = ["sp-comptes-etranger", "sp-case-8uu", "bofip-crypto-obligations", "tr-contrat"]
+question = "Avez-vous eu des cryptos chez Trade Republic en 2026 ?"
+options = [
+  { value = "yes", label = "Oui", group = "declare", note = "Une fiche 3916 - 3916 bis est à prévoir. Faites confirmer par les impôts." },
+  { value = "no", label = "Non", group = "nothing", note = "Rien à déclarer pour ce point." },
+]
+boxes = [
+  { code = "8UU", label = "Vous avez un compte à l'étranger (case à cocher)", source = "sp-case-8uu" },
+]
+
+[[topics]]
+id = "ventes-cryptos"
+title = "Ventes de cryptos"
+applies = "crypto_sales"
+group = "check"
+form = "Formulaire 2086, puis 2042 C"
+summary = "Vendre des cryptos contre des euros, ou payer un achat avec, se déclare : chaque vente dans le formulaire 2086, le total dans le formulaire 2042 C. Acheter, garder ou échanger une crypto contre une autre, sans complément d'argent, ne se déclare pas."
+unknown = [
+  "vos achats, vos ventes et vos échanges : elle ne lit que des soldes",
+  "votre plus-value : il faut le prix d'achat de toutes vos cryptos, sur toutes les plateformes, depuis le début",
+]
+check = [
+  "le total de vos ventes de 2026 : jusqu'à 305 € pour tout le foyer, pas d'impôt, mais les prix de vente se déclarent quand même. Au-delà, le gain est imposé dès le premier euro",
+  "à quel foyer vous êtes rattaché : si vous figurez sur la déclaration de vos parents, vos ventes s'y ajoutent aux leurs",
+]
+warning = "Impôt : 12,8 % du gain, plus les prélèvements sociaux (18,6 % dans le cas général pour 2026). La case 3CN permet de choisir le barème à la place des 12,8 %."
+sources = ["notice-2086", "bofip-crypto-champ", "bofip-crypto-obligations", "sp-prelevements", "kraken-export"]
+question = "En 2026, avez-vous vendu des cryptos contre des euros, ou payé quelque chose en cryptos ?"
+options = [
+  { value = "yes", label = "Oui", group = "declare", note = "Téléchargez l'historique complet de chaque plateforme avant de remplir le 2086." },
+  { value = "no", label = "Non", group = "nothing", note = "Aucune vente : ni formulaire 2086, ni case à remplir. Le compte Kraken, lui, se déclare quand même." },
+]
+boxes = [
+  { code = "3AN", label = "Gain total de l'année", source = "notice-2086" },
+  { code = "3BN", label = "Perte totale de l'année", source = "notice-2086" },
+  { code = "3CN", label = "Choix du barème progressif (case à cocher)", source = "notice-2086" },
+]
+documents = [
+  { name = "Historique complet Kraken", where = "Sur kraken.com : icône de profil, Documents, section Exportations, Créer une exportation. Prenez « Registres » et « Transactions », depuis l'ouverture du compte.", when = "dès janvier 2027. La préparation prend de quelques minutes à une semaine, et Kraken ne prévient pas par e-mail", url = "https://support.kraken.com/articles/208267878-how-to-export-your-account-history" },
+  { name = "Formulaire 2086", where = "À joindre à la déclaration de revenus ; la page officielle mène au formulaire.", when = "à l'ouverture de la déclaration, en avril 2027", url = "https://www.service-public.gouv.fr/particuliers/vosdroits/R70452" },
+]
+
+[[topics]]
+id = "staking"
+title = "Récompenses de staking"
+applies = "crypto_staking"
+group = "check"
+summary = "Les textes officiels lus ne parlent pas du staking. Ils prévoient seulement que des cryptos reçues pour « la participation au fonctionnement du système » (le minage, notamment) peuvent être des bénéfices non commerciaux."
+uncertain = "Question non tranchée : aucune règle officielle propre au staking n'a été trouvée. L'appli ne dit donc ni quoi déclarer, ni dans quelle case."
+unknown = ["les récompenses reçues, leur date et leur valeur ce jour-là"]
+check = [
+  "la réponse des impôts à votre question, posée par la messagerie sécurisée de votre espace sur impots.gouv.fr : gardez-la",
+  "que vous gardez pour chaque récompense la date, la quantité et la valeur en euros",
+]
+sources = ["bofip-crypto-champ", "bofip-minage", "kraken-export"]
+question = "Avez-vous reçu des récompenses de staking en 2026 ?"
+options = [
+  { value = "yes", label = "Oui", group = "check", note = "Posez la question aux impôts avant le printemps, et gardez la réponse." },
+  { value = "no", label = "Non", group = "nothing", note = "Rien à prévoir pour ce point." },
+]
+documents = [
+  { name = "Registres Kraken (récompenses comprises)", where = "Sur kraken.com : icône de profil, Documents, section Exportations, export « Registres ».", when = "dès janvier 2027", url = "https://support.kraken.com/articles/208267878-how-to-export-your-account-history" },
+]
+
+[[topics]]
+id = "portefeuille-solana"
+title = "Portefeuille Solana"
+applies = "solana"
+group = "check"
+form = "Formulaire 3916 - 3916 bis, seulement si une plateforme étrangère le tient"
+summary = "La déclaration vise les comptes ouverts auprès d'une société ou d'un organisme à l'étranger. Un portefeuille dont vous êtes seul à avoir les clés n'est ouvert auprès de personne."
+uncertain = "Interprétation du texte de la notice : l'administration ne cite pas ce cas."
+unknown = ["qui détient les clés de ce portefeuille"]
+check = ["que la phrase de récupération est en votre possession, et pas chez une plateforme"]
+sources = ["bofip-crypto-obligations", "notice-3916"]
+question = "Êtes-vous seul à détenir les clés de ce portefeuille ?"
+options = [
+  { value = "yes", label = "Oui", group = "nothing", note = "Pas de compte à déclarer, selon notre lecture. Vos ventes, elles, se déclarent." },
+  { value = "no", label = "Non, une plateforme les détient", group = "declare", note = "Si cette plateforme est à l'étranger, une fiche 3916 - 3916 bis est à remplir." },
+]
+boxes = [
+  { code = "8UU", label = "Vous avez un compte à l'étranger (case à cocher)", source = "sp-case-8uu" },
+]
+
+[[topics]]
+id = "autres-comptes-etranger"
+title = "Autres comptes à l'étranger"
+applies = "other_accounts"
+group = "check"
+form = "Formulaire 3916 - 3916 bis"
+summary = "Banque en ligne étrangère, autre plateforme de cryptos, ancien compte fermé dans l'année : chacun se déclare, même vide."
+unknown = ["les comptes qui ne sont pas dans l'appli"]
+check = [
+  "l'IBAN de chacun de vos comptes : s'il ne commence pas par FR, le compte est étranger",
+  "les comptes de paiement en ligne (achats, ventes de biens) : dispensés s'ils sont liés à votre compte en France et n'ont pas encaissé plus de 10 000 € de ventes dans l'année",
+]
+sources = ["sp-comptes-etranger", "sp-case-8uu"]
+question = "En 2026, avez-vous eu un autre compte à l'étranger, même fermé depuis ?"
+options = [
+  { value = "yes", label = "Oui", group = "declare", note = "Une fiche 3916 - 3916 bis par compte." },
+  { value = "no", label = "Non", group = "nothing", note = "Rien de plus à déclarer." },
+]
+boxes = [
+  { code = "8UU", label = "Vous avez un compte à l'étranger (case à cocher)", source = "sp-case-8uu" },
+]
+
+# --- Placements ----------------------------------------------------------------------------------------------------------
+
+[[topics]]
+id = "revenus-trade-republic"
+title = "Intérêts, dividendes et ventes chez Trade Republic (hors PEA)"
+applies = "traderepublic"
+group = "check"
+form = "Déclaration 2042"
+summary = "Les intérêts versés sur vos espèces, les dividendes et les gains de vente de titres sont imposables, sauf dans un PEA. Par défaut : 12,8 % d'impôt et 18,6 % de prélèvements sociaux, soit 31,4 %."
+unknown = [
+  "les intérêts et dividendes reçus en 2026, et le gain de chaque vente : elle ne lit que vos positions et leur prix d'achat",
+  "ce qui sera déjà rempli dans votre déclaration",
+]
+check = [
+  "les montants préremplis, avec l'attestation de Trade Republic : corrigez-les s'ils sont faux",
+  "si le barème vous coûterait moins cher (case 2OP) : ce choix vaut pour tous vos revenus de placement de l'année",
+]
+warning = "Trade Republic ne s'engage à fournir l'imprimé fiscal unique (IFU) qu'aux clients passés au compte français. Sinon, il peut fournir un simple rapport fiscal, sans garantie."
+sources = ["sp-placements", "sp-prelevements", "sp-plus-values", "simu-placements", "simu-gains", "tr-contrat"]
+question = "En 2026, hors PEA, avez-vous touché des intérêts ou des dividendes, ou vendu des titres ?"
+options = [
+  { value = "yes", label = "Oui", group = "declare", note = "Attendez l'attestation de Trade Republic, puis comparez-la à la déclaration préremplie." },
+  { value = "no", label = "Non", group = "nothing", note = "Garder des titres sans vendre ni toucher de dividende ne se déclare pas." },
+]
+boxes = [
+  { code = "2TR", label = "Intérêts", source = "simu-placements" },
+  { code = "2DC", label = "Dividendes", source = "simu-placements" },
+  { code = "2CK", label = "Acompte de 12,8 % déjà prélevé", source = "simu-placements" },
+  { code = "3VG", label = "Gain sur les ventes de titres", source = "simu-gains" },
+  { code = "3VH", label = "Perte sur les ventes de titres, reportable dix ans", source = "simu-gains" },
+  { code = "2OP", label = "Choix du barème progressif (case à cocher)", source = "simu-placements" },
+]
+documents = [
+  { name = "Imprimé fiscal unique (IFU) de Trade Republic", where = "Dans l'application Trade Republic, parmi vos documents. Emplacement exact à vérifier : l'aide en ligne ne le précise pas.", when = "en général à partir de la mi-février 2027", url = "https://www.service-public.gouv.fr/particuliers/vosdroits/R10883" },
+]
+
+[[topics]]
+id = "pea"
+title = "PEA"
+applies = "pea"
+group = "check"
+form = "Déclaration 2042, seulement en cas de retrait"
+summary = "Tant que vous ne retirez rien, les gains et dividendes d'un PEA ne sont pas imposables et ne se déclarent pas. Verser de l'argent dessus non plus."
+unknown = ["la date de votre premier versement, qui fait partir le délai de 5 ans", "un éventuel retrait"]
+check = ["la date d'ouverture, dans les documents de votre PEA"]
+warning = "Retrait avant 5 ans : le PEA est fermé et le gain imposé à 12,8 %, plus les prélèvements sociaux. Après 5 ans : plus d'impôt sur le revenu, seulement les prélèvements sociaux."
+sources = ["sp-pea", "sp-prelevements"]
+question = "En 2026, avez-vous retiré de l'argent de votre PEA, ou l'avez-vous fermé ?"
+options = [
+  { value = "yes", label = "Oui", group = "declare", note = "Attendez l'IFU avant de déclarer. Le numéro de case n'a pas pu être vérifié : il reste à confirmer." },
+  { value = "no", label = "Non", group = "nothing", note = "Aucun retrait : rien à déclarer pour le PEA." },
+]
+documents = [
+  { name = "Imprimé fiscal unique (IFU)", where = "Auprès de l'établissement qui tient le PEA, dans votre espace client.", when = "en général à partir de la mi-février 2027", url = "https://www.service-public.gouv.fr/particuliers/vosdroits/R10883" },
+]
+
+[[topics]]
+id = "cel"
+title = "Compte épargne logement (CEL)"
+applies = "cel"
+group = "check"
+form = "Déclaration 2042"
+summary = "Les intérêts d'un CEL ouvert avant 2018 sont exonérés d'impôt sur le revenu. Ceux d'un CEL ouvert depuis sont imposables."
+unknown = ["la date d'ouverture de votre CEL"]
+check = ["le montant prérempli, avec l'attestation de votre banque"]
+sources = ["sp-placements", "bofip-livrets", "sp-prelevements", "simu-placements"]
+question = "Votre CEL a-t-il été ouvert avant le 1er janvier 2018 ?"
+options = [
+  { value = "yes", label = "Oui", group = "nothing", note = "Rien à déclarer : la banque prélève elle-même les prélèvements sociaux." },
+  { value = "no", label = "Non", group = "declare", note = "Vérifiez le montant prérempli avec l'attestation de votre banque." },
+]
+boxes = [
+  { code = "2TR", label = "Intérêts", source = "simu-placements" },
+]
+documents = [
+  { name = "Imprimé fiscal unique (IFU)", where = "Dans l'espace client de votre banque.", when = "en général à partir de la mi-février 2027", url = "https://www.service-public.gouv.fr/particuliers/vosdroits/R10883" },
+]
+
+[[topics]]
+id = "autre-epargne"
+title = "Autres comptes d'épargne"
+applies = "other_savings"
+group = "check"
+form = "Déclaration 2042"
+summary = "L'appli ne reconnaît pas ces comptes parmi les livrets exonérés. Les intérêts d'un livret bancaire ordinaire ou d'un compte à terme sont imposables."
+unknown = ["la nature exacte de ces comptes"]
+check = [
+  "le nom du produit, dans votre contrat ou l'espace client de la banque",
+  "pour un PEL, sa date d'ouverture : ouvert avant 2018 et de moins de 12 ans, ses intérêts sont exonérés d'impôt sur le revenu",
+]
+sources = ["sp-placements", "simu-placements"]
+question = "Ces comptes sont-ils tous des livrets A, LDDS, LEP ou livrets jeunes ?"
+options = [
+  { value = "yes", label = "Oui", group = "nothing", note = "Intérêts exonérés : rien à déclarer." },
+  { value = "no", label = "Non", group = "declare", note = "Vérifiez les intérêts préremplis avec l'attestation de votre banque." },
+]
+boxes = [
+  { code = "2TR", label = "Intérêts", source = "simu-placements" },
+]
+documents = [
+  { name = "Imprimé fiscal unique (IFU)", where = "Dans l'espace client de votre banque.", when = "en général à partir de la mi-février 2027", url = "https://www.service-public.gouv.fr/particuliers/vosdroits/R10883" },
+]
+
+[[topics]]
+id = "livrets-exoneres"
+title = "Livrets exonérés"
+applies = "exempt_savings"
+group = "nothing"
+summary = "Les intérêts du livret A, du livret jeune, du LDDS et du LEP ne sont pas imposables et ne se déclarent pas. Le Livret Bleu du Crédit Mutuel suit la règle du livret A."
+sources = ["bdf-livrets", "sp-placements", "sp-livret-jeune", "simu-placements"]
+
+# --- Dépenses donnant un avantage fiscal -----------------------------------------------------------------------------------
+# `patterns` : mots entiers cherchés dans les libellés (majuscules, sans accents) ; `excluded` les annule.
+
+[[topics]]
+id = "dons"
+title = "Dons à des associations"
+applies = "expenses"
+group = "expenses"
+form = "Formulaire 2042 RICI"
+summary = "Un don à une association d'intérêt général réduit l'impôt de 66 % de son montant, dans la limite de 20 % du revenu imposable. Pour l'aide aux personnes en difficulté (repas, soins, logement) ou aux victimes de violences domestiques : 75 % jusqu'à 2 000 €, puis 66 %."
+unknown = ["si un paiement à une association est un don, une adhésion ou un achat"]
+check = [
+  "que vous avez un reçu fiscal pour chaque don : c'est lui qui donne le montant à déclarer",
+  "qu'il n'y a pas eu de contrepartie, sauf un petit objet (au plus un quart du don, et 65 € par an)",
+]
+sources = ["sp-dons", "simu-reductions"]
+question = "Avez-vous fait en 2026 des dons avec reçu fiscal ?"
+options = [
+  { value = "yes", label = "Oui", group = "declare", note = "Additionnez les montants de vos reçus fiscaux, pas ceux de vos relevés." },
+  { value = "no", label = "Non", group = "nothing", note = "Rien à déclarer pour ce point." },
+]
+boxes = [
+  { code = "7UF", label = "Dons aux associations d'intérêt général", source = "simu-reductions" },
+  { code = "7UD", label = "Dons pour les personnes en difficulté (une autre case, 7UQ, a servi pour la fin de 2025)", source = "simu-reductions" },
+]
+documents = [
+  { name = "Reçus fiscaux", where = "Envoyés par chaque association, ou à télécharger dans votre espace donateur. Gardez-les, sans les joindre.", when = "en général au début de 2027", url = "https://www.service-public.gouv.fr/particuliers/vosdroits/R32008" },
+]
+patterns = ["DON", "DONS", "ASSO", "ASSOS", "ASSOCIATION", "FONDATION", "HELLOASSO", "CROIX ROUGE", "RESTOS DU COEUR", "RESTAURANTS DU COEUR", "SECOURS POPULAIRE", "SECOURS CATHOLIQUE", "MEDECINS SANS FRONTIERES", "MEDECINS DU MONDE", "UNICEF", "WWF", "GREENPEACE", "AFM TELETHON", "TELETHON", "EMMAUS", "HANDICAP INTERNATIONAL", "ACTION CONTRE LA FAIM", "AMNESTY", "OXFAM", "LIGUE CONTRE LE CANCER", "INSTITUT PASTEUR", "INSTITUT CURIE", "WIKIMEDIA"]
+excluded = ["FONDATION LOUIS VUITTON"]
+
+[[topics]]
+id = "garde-enfants"
+title = "Garde d'enfants hors de chez vous"
+applies = "expenses"
+group = "expenses"
+form = "Formulaire 2042 RICI"
+summary = "Crèche, garderie ou assistante maternelle agréée : crédit d'impôt de 50 %, dans la limite de 3 500 € de dépenses par enfant de moins de 6 ans au 1er janvier 2026 (1 750 € en garde alternée)."
+unknown = ["l'âge de vos enfants, les aides reçues et la part des repas"]
+check = [
+  "les aides à déduire : CAF, employeur",
+  "que les repas ne sont pas comptés, et que rien n'a été payé en espèces",
+]
+sources = ["sp-garde", "simu-reductions", "urssaf"]
+question = "Avez-vous fait garder un enfant de moins de 6 ans hors de chez vous en 2026 ?"
+options = [
+  { value = "yes", label = "Oui", group = "declare", note = "Reprenez le montant de l'attestation fiscale, moins les aides." },
+  { value = "no", label = "Non", group = "nothing", note = "Rien à déclarer pour ce point." },
+]
+boxes = [
+  { code = "7GA", label = "Premier enfant (7GB et 7GC pour les suivants)", source = "simu-reductions" },
+  { code = "7GE", label = "Premier enfant en garde alternée (7GF et 7GG pour les suivants)", source = "simu-reductions" },
+]
+documents = [
+  { name = "Attestation fiscale Pajemploi", where = "Pour une assistante maternelle : votre compte Pajemploi, rubrique « Mon avantage fiscal ».", when = "avant l'ouverture de la déclaration", url = "https://www.urssaf.fr/accueil/particulier/particulier-employeur/avantage-fiscal-credit-impot.html" },
+  { name = "Attestation de la crèche ou de la garderie", where = "À demander à l'établissement.", when = "au début de 2027" },
+]
+patterns = ["PAJEMPLOI", "CRECHE", "MICRO CRECHE", "GARDERIE", "HALTE GARDERIE", "ASSISTANTE MATERNELLE", "ASS MAT", "NOUNOU", "PERISCOLAIRE", "CENTRE DE LOISIRS", "BABILOU", "PEOPLE AND BABY"]
+excluded = []
+
+[[topics]]
+id = "emploi-domicile"
+title = "Aide à domicile"
+applies = "expenses"
+group = "expenses"
+form = "Formulaire 2042 RICI"
+summary = "Ménage, garde d'enfant chez vous, soutien scolaire, jardinage : crédit d'impôt de 50 %, dans la limite de 12 000 € de dépenses par an dans le cas général. Des plafonds plus bas existent pour le jardinage (5 000 €), l'informatique (3 000 €) et le bricolage (500 €)."
+unknown = ["la nature du service, les aides reçues, et si l'avance immédiate vous a déjà été versée"]
+check = [
+  "que l'organisme est déclaré ou agréé, ou que vous déclarez la personne (Cesu, Pajemploi)",
+  "le montant prérempli, avec votre attestation : retirez les aides reçues",
+]
+sources = ["sp-domicile", "urssaf", "simu-reductions"]
+question = "Avez-vous payé une aide à domicile déclarée en 2026 ?"
+options = [
+  { value = "yes", label = "Oui", group = "declare", note = "Reprenez le montant de l'attestation fiscale." },
+  { value = "no", label = "Non", group = "nothing", note = "Rien à déclarer pour ce point." },
+]
+boxes = [
+  { code = "7DB", label = "Dépenses de services à la personne", source = "urssaf" },
+  { code = "7DR", label = "Aides reçues, à vérifier", source = "urssaf" },
+]
+documents = [
+  { name = "Attestation fiscale Cesu ou Pajemploi", where = "Votre espace en ligne Cesu ou Pajemploi, rubrique « Mon avantage fiscal ».", when = "avant l'ouverture de la déclaration", url = "https://www.urssaf.fr/accueil/particulier/particulier-employeur/avantage-fiscal-credit-impot.html" },
+  { name = "Attestation de l'entreprise ou de l'association", where = "À demander à l'organisme, s'il emploie lui-même la personne.", when = "au début de 2027" },
+]
+patterns = ["CESU", "URSSAF", "PAJEMPLOI", "AIDE A DOMICILE", "SERVICES A DOMICILE", "SERVICE A LA PERSONNE", "SERVICES A LA PERSONNE", "MENAGE", "SHIVA", "O2 CARE", "ADMR", "ACADOMIA", "SOUTIEN SCOLAIRE", "COURS PARTICULIERS", "WECASA", "YOOPIES"]
+excluded = []
+
+[[topics]]
+id = "cotisation-syndicale"
+title = "Cotisation syndicale"
+applies = "expenses"
+group = "expenses"
+form = "Formulaire 2042 RICI"
+summary = "Une cotisation à un syndicat de salariés donne un crédit d'impôt de 66 %, dans la limite de 1 % de votre revenu brut imposable (salaires, pensions). Il ne s'ajoute pas à la déduction des frais réels."
+unknown = ["si vous déduisez vos frais réels"]
+check = ["le montant du reçu annuel du syndicat"]
+sources = ["sp-syndicat", "simu-reductions"]
+question = "Avez-vous payé une cotisation syndicale en 2026 ?"
+options = [
+  { value = "yes", label = "Oui", group = "declare", note = "Reprenez le montant du reçu, sauf si vous déduisez vos frais réels." },
+  { value = "no", label = "Non", group = "nothing", note = "Rien à déclarer pour ce point." },
+]
+boxes = [
+  { code = "7AC", label = "Cotisations du premier déclarant (7AE pour le second)", source = "simu-reductions" },
+]
+documents = [
+  { name = "Reçu du syndicat", where = "Envoyé par le syndicat, ou dans votre espace adhérent. Gardez-le, sans le joindre.", when = "en général au début de 2027" },
+]
+patterns = ["SYNDICAT", "SYNDICALE", "CFDT", "CGT", "UNSA", "CFTC", "CFE CGC", "FORCE OUVRIERE", "SOLIDAIRES", "FSU", "SNALC"]
+excluded = ["SYNDICAT DES EAUX", "SYNDICAT INTERCOMMUNAL", "SYNDICAT MIXTE", "SYNDICAT COPRO", "SYNDICAT DE COPROPRIETE", "SYNDICAT DES COPROPRIETAIRES", "SYNDICAT D INITIATIVE"]

@@ -22,6 +22,7 @@ under "Plus" (More). On a computer, the same menu is a sidebar.
 | Catégories, Courses, Transactions | Details per category, shopping receipts, search by text, amount or date, CSV export |
 | À classer, Règles | Operations left to classify (with suggestions) and the automatic rules |
 | Épargne | Savings accounts, wallets and securities, with their history |
+| Fiscalité | What to declare for French income tax, where, and with which documents ([details](#french-income-tax-fiscalité-tab)) |
 | Relevés, Connexions | Uploaded statements, and automatic sources (bank, Solana, Kraken, Trade Republic, Gmail) |
 
 - **Hiding amounts**: the eye button masks everything at once; its menu chooses what to mask (spending, income,
@@ -328,6 +329,20 @@ and of the Bourse section read the accounts on demand.
 - `required variable BIND_ADDR is missing`: the `.env` file is missing or is not next to the compose file.
 - `lecture impossible de EXTRANALYZER_GMAIL_APP_PASSWORD_FILE` in `docker compose logs` (advanced receipt
   setup only): same cause as for the password; redo the `chown 10001:10001` and `chmod 400` on this file.
+
+## French income tax (Fiscalité tab)
+
+The tab lists what to declare, on which form and box, and which documents to fetch, for the accounts the application
+knows. It is a help, not tax advice: it never computes an amount to declare. Answers and ticks are kept per income
+year in the database.
+
+All the tax content lives in `app/fiscal/regles_<income year>.toml`, apart from the display code. Each entry names its
+official source and the day that source was last read; the interface shows the oldest of these dates and warns when the
+information is over 180 days old, when the declaration has opened since, or when its year has passed.
+
+**Every year**, once the new forms are out (April): copy the latest file to the new income year, read every page listed
+under `[sources]` again, fix the entries that cite it, then update `checked_on`. The header of the file gives the steps,
+and `tests/test_fiscal_rules.py` rejects an inconsistent file. The application uses the most recent file.
 
 ## Receipts
 

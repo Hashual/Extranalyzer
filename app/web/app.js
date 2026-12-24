@@ -15,6 +15,7 @@ const COMPARE_MODES = new Set(["none", "previous", "yoy"]);
 const GROUPS = { suivi: "Suivi", operations: "Opérations", patrimoine: "Patrimoine", reglages: "Réglages" };
 const PERIOD_FREE_GROUP = "reglages";        // relevés, connexions, règles : la période n'y change rien
 const OWN_PERIOD = new Set(["abonnements", "bilan"]);      // fixent leur période : seul le choix des comptes compte
+const NO_PERIOD = new Set(["fiscalite"]);      // année de déclaration imposée, tous comptes confondus : aucun choix
 const BOTTOM_TABS = [["overview", "Accueil"], ["transactions", "Opérations"], ["budget", "Budget"],
   ["epargne", "Épargne"]];                   // barre du bas (téléphone), complétée par « Plus »
 const LOADING_DELAY = 150;                   // en dessous, un indicateur de chargement ne ferait que clignoter
@@ -286,7 +287,7 @@ function renderBar(route) {
   const tab = state.tabs.find((t) => t.id === route.tab);
   // Des commandes de période sans effet sur l'onglet seraient trompeuses.
   const own = OWN_PERIOD.has(route.tab);
-  $("app").classList.toggle("no-period", own || tab?.group === PERIOD_FREE_GROUP);
+  $("app").classList.toggle("no-period", own || NO_PERIOD.has(route.tab) || tab?.group === PERIOD_FREE_GROUP);
   $("app").classList.toggle("own-period", own && (state.meta?.accounts || []).length > 1);
   $("page-title").textContent = tab?.title || "";
   document.title = tab ? `${tab.title} · Extranalyzer` : "Extranalyzer";

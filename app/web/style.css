@@ -3182,3 +3182,195 @@
     }
   }
 }
+
+/* --- Onglet Fiscalité ------------------------------------------------------------------------------- */
+@layer tabs {
+  .fiscalite-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-m) var(--space-l);
+
+    & h2 { margin: 0; }
+  }
+
+  .fiscalite-progress {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-m);
+    font-weight: 600;
+
+    & progress { inline-size: 7rem; }
+  }
+
+  .fiscalite-lead { margin-block: var(--space-m); }
+  .fiscalite-head + .fiscalite-warning { margin-block: var(--space-m) var(--space-l); }
+
+  .fiscalite-count {
+    color: var(--muted);
+    font-weight: 400;
+  }
+
+  /* Une ligne dépliable par point à examiner : titre et état, puis formulaire et date de vérification. */
+  .fiscalite-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    & > li:not(:last-child) { border-block-end: 1px solid var(--border); }
+  }
+
+  .fiscalite-topic > summary {
+    display: grid;
+    gap: 0.1rem;
+    padding-block: 0.6rem;
+    list-style: none;
+
+    &::-webkit-details-marker { display: none; }
+  }
+
+  .fiscalite-name {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.1rem var(--space-m);
+    padding-inline-start: 1em;         /* le chevron reste seul dans la marge */
+    font-weight: 600;
+
+    &::before {
+      content: "▸";
+      content: "▸" / "";
+      position: absolute;
+      inset-inline-start: 0;
+      color: var(--muted);
+    }
+
+    & .tag { margin-inline-start: 0; font-weight: 400; white-space: nowrap; }
+    & .tag.good { border-color: var(--success); color: var(--success); }
+    & .tag.warn { border-color: var(--warning); color: var(--warning); }
+  }
+
+  .fiscalite-topic[open] .fiscalite-name::before { content: "▾"; content: "▾" / ""; }
+
+  .fiscalite-meta {
+    padding-inline-start: 1em;
+    color: var(--muted);
+    font-size: var(--text-s);
+  }
+
+  .fiscalite-detail {
+    max-inline-size: 46rem;            /* textes suivis : lignes courtes sur grand écran */
+    padding: 0 0 var(--space-l) 1em;
+    overflow-wrap: anywhere;
+
+    & > p { margin-block: 0 var(--space-m); }
+    & > .notice { padding-inline: 0.75rem; }
+    & > .error:empty { display: none; }
+  }
+
+  .fiscalite-block {
+    margin-block-start: var(--space-l);
+
+    & h3 { margin: 0 0 var(--space-s); font-size: 0.9rem; }
+    & p { margin: 0; }
+    & p + p, & ul + p, & details + p { margin-block-start: var(--space-s); }
+  }
+
+  .fiscalite-bullets {
+    margin: 0;
+    list-style-type: disc;
+    padding-inline-start: 1.1rem;
+
+    & li + li { margin-block-start: var(--space-s); }
+    & .fiscalite-hint { color: var(--warning); }
+  }
+
+  .fiscalite-sources {
+    color: var(--muted);
+    font-size: var(--text-s);
+  }
+
+  .fiscalite-question {
+    margin-block: var(--space-l);
+    padding: 0.75rem;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+
+    & p { margin: 0; }
+    & > p:first-child { font-weight: 600; }
+    & .fiscalite-note { margin-block-start: var(--space-m); }
+  }
+
+  .fiscalite-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-m);
+    margin-block-start: var(--space-m);
+  }
+
+  .fiscalite-actions { margin-block-start: var(--space-l); }
+
+  .fiscalite-toggle {
+    border-color: var(--control-border);
+
+    &[aria-pressed="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+
+      @media (forced-colors: active) { outline: 2px solid Highlight; }
+    }
+  }
+
+  .fiscalite-boxes {
+    display: grid;
+    gap: var(--space-s);
+    margin: var(--space-m) 0 0;
+    padding: 0;
+    list-style: none;
+
+    & li {
+      display: grid;
+      grid-template-columns: 3.25rem minmax(0, 1fr);
+      align-items: baseline;
+      gap: var(--space-m);
+    }
+  }
+
+  .fiscalite-box {
+    padding-inline: 0.35rem;
+    border: 1px solid var(--control-border);
+    border-radius: calc(var(--radius) / 2);
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .fiscalite-operations {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-variant-numeric: tabular-nums;
+
+    & li {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: baseline;
+      gap: var(--space-m);
+      padding-block: 0.25rem;
+      border-block-end: 1px solid var(--border);
+    }
+  }
+
+  .fiscalite-calendar {
+    margin: 0;
+
+    & > div + div { margin-block-start: var(--space-m); padding-block-start: var(--space-m); border-block-start: 1px solid var(--border); }
+    & dt { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--space-l); }
+    & dd { margin: 0; }
+  }
+}
