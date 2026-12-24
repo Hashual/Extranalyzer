@@ -222,3 +222,44 @@ def test_refresh_wallet_deleted_during_failed_read(db_path):
         conn.close()
         return 500, b"{}"
     assert _runtime(db_path, transport).refresh("manuelle") == RefreshSummary(refreshed=0, errors=1)
+
+
+def test_oversized_token_does_not_block_any_wallet(db_path):
+    fake = _ok_fake()
+    fake.on("getAssetsByOwner", {"items": [fungible(EURC_MINT, 0, 6, 1.08, "EURC"),
+                                           fungible("SpamFictif", 15 * 10**18, 0, 1.0, "SPAM")],
+                                 "nativeBalance": {"lamports": 2_000_000_000, "price_per_sol": 150.0}})
+    assert _runtime(db_path, fake).refresh("manuelle") == RefreshSummary(refreshed=2, errors=0)
+    conn = connect(db_path)
+    wallet = w.overview(conn)["wallets"][0]
+    conn.close()
+    assert wallet["unpriced_count"] == 1 and wallet["total_eur"] > 0
+    assert next(p for p in wallet["positions"] if p["mint"] == "SpamFictif")["value_eur"] is None
+
+
+def _refusing(monkeypatch, wallet_id, exc):
+    """`record_reading` échoue pour un portefeuille, après avoir commencé à écrire."""
+    record = w.record_reading
+
+    def failing(conn, target, *args):
+        result = record(conn, target, *args)
+        if target == wallet_id:
+            raise exc
+        return result
+    monkeypatch.setattr(w, "record_reading", failing)
+
+
+def test_unstorable_reading_is_recorded_as_an_error(db_path, monkeypatch, caplog):
+    _refusing(monkeypatch, 1, OverflowError("Python int too large to convert to SQLite INTEGER"))
+    assert _runtime(db_path, _by_address({})).refresh("manuelle") == RefreshSummary(refreshed=1, errors=1)
+    last_error, statuses = _state(db_path, ADDR_A)
+    assert statuses == ["error"] and "OverflowError" in last_error
+    assert _state(db_path, ADDR_B) == (None, ["ok"])
+
+
+def test_database_failure_is_not_a_wallet_error(db_path, monkeypatch):
+    import sqlite3
+    _refusing(monkeypatch, 1, sqlite3.OperationalError("database or disk is full"))
+    with pytest.raises(sqlite3.OperationalError):
+        _runtime(db_path, _by_address({})).refresh("manuelle")
+    assert _state(db_path, ADDR_A) == (None, [])

@@ -14,6 +14,7 @@ import time
 import urllib.parse
 
 from app.sources.enablebanking.client import EnableBankingError, Transport, urllib_transport
+from app.sources.transport import http_error
 
 BASE_URL = "https://api.kraken.com"
 RATE_LIMIT_ERRORS = ("EAPI:Rate limit exceeded", "EGeneral:Too many requests", "EService:Throttled")
@@ -100,7 +101,7 @@ class KrakenClient:
                 raise AuthError(status, code, self._clean(code))
             raise KrakenError(status, code, self._clean(f"erreur Kraken ({code})"))
         if status != 200:
-            raise KrakenError(status, str(status), f"erreur HTTP {status}")
+            raise KrakenError(status, str(status), http_error(status))
         if not isinstance(data.get("result"), dict):
             raise KrakenError(status, "INVALID_JSON", "réponse inattendue de Kraken")
         return data["result"]

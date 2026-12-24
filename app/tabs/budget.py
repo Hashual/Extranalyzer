@@ -3,7 +3,6 @@ d'un mois), suivi de la période (dépensé, attendu à ce jour, projection), as
 ce qui coûte cher et conseils. Calculs dans `app.analytics.budget` ; montants en euros dans le JSON."""
 import sqlite3
 from datetime import date, datetime, timezone
-from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -11,12 +10,13 @@ from pydantic import BaseModel
 
 from app.analytics import budget
 from app.deps import get_conn
-from app.importer.amounts import from_cents, to_cents
+from app.importer.amounts import from_cents
 from app.tabs._params import Scope, _accounts, scope
+from app.tabs.epargne import _amount_cents
 from app.tabs.registry import Tab
 from app.web_json import to_jsonable
 
-MAX_AMOUNT = Decimal("1000000")
+MAX_AMOUNT = 1_000_000          # euros
 
 router = APIRouter()
 Conn = Annotated[sqlite3.Connection, Depends(get_conn)]
@@ -51,19 +51,9 @@ def _month(raw: str | None) -> str:
 
 def _cents(raw: str | None, what: str = "montant") -> int | None:
     """Montant en euros (« 350 », « 350,50 », « 350.5 ») -> centimes ; vide ou None -> None."""
-    if raw is None or not str(raw).strip():
+    if raw is None or not raw.strip():
         return None
-    text = str(raw)
-    for junk in (" ", "\xa0", " ", "€"):
-        text = text.replace(junk, "")
-    text = text.replace(",", ".")
-    try:
-        value = Decimal(text)
-    except InvalidOperation:
-        raise HTTPException(422, f"{what} invalide : {raw!r}") from None
-    if not value.is_finite() or value < 0 or value > MAX_AMOUNT or value != value.quantize(Decimal("0.01")):
-        raise HTTPException(422, f"{what} invalide : {raw!r} (positif, au centime près)")
-    return to_cents(value)
+    return _amount_cents(raw, what, MAX_AMOUNT)
 
 
 @router.get("/summary")

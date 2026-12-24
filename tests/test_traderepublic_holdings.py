@@ -226,3 +226,11 @@ def test_unexpected_portfolio_shape_fails_the_reading(answer):
     with pytest.raises(TRError) as err:
         read_wrapper(stream, PEA_NO)
     assert err.value.code == "INVALID_JSON"
+
+
+def test_broken_emoji_in_a_position_name_is_storable():
+    """Un nom coupé au milieu d'un emoji ferait échouer l'enregistrement du relevé, sans message."""
+    script = pea_script()
+    script[("compactPortfolioByType", PEA_NO)]["categories"][0]["positions"][0]["name"] = "Fonds " + chr(0xD83D)
+    stream, _, _ = fake_stream(script)
+    assert "Fonds ?" in {p.name for p in read_wrapper(stream, PEA_NO).positions}

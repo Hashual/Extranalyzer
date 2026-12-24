@@ -1,6 +1,7 @@
 """Configuration lue dans les variables d'environnement."""
 import logging
 import os
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -78,6 +79,7 @@ class Settings:
     sync_hours: int = 0           # période de la synchro planifiée (0 : désactivée)
     solana: SolanaSettings | None = None   # clé Helius du serveur ; None : clé saisie dans l'interface
     helius_url: str | None = DEFAULT_HELIUS_URL   # None : adresse invalide, portefeuilles désactivés
+    allowed_hosts: frozenset[str] = frozenset()   # noms publics acceptés dans l'en-tête Host (voir app.main.guard)
 
 
 def _password() -> str:
@@ -223,6 +225,30 @@ def _sync_hours() -> int:
     return value
 
 
+def parse_hostname(raw: str) -> str | None:
+    """Nom d'hôte (minuscules, sans port ni point final) d'une adresse complète ou d'un simple « nom[:port] »."""
+    try:
+        host = urllib.parse.urlsplit(raw if "://" in raw else f"//{raw}").hostname
+    except ValueError:
+        return None
+    return (host or "").rstrip(".") or None
+
+
+def _allowed_hosts() -> frozenset[str]:
+    """Noms publics par lesquels l'appli peut être ouverte : EXTRANALYZER_ALLOWED_HOSTS (séparés par des virgules) et
+    celui de l'adresse de retour bancaire. Une valeur illisible est ignorée : elle n'empêche pas de démarrer."""
+    hosts = set()
+    for item in os.environ.get("EXTRANALYZER_ALLOWED_HOSTS", "").split(","):
+        if item.strip():
+            host = parse_hostname(item.strip())
+            if host is None:
+                log.warning("EXTRANALYZER_ALLOWED_HOSTS : nom d'hôte ignoré (illisible) : %r", item.strip())
+            else:
+                hosts.add(host)
+    redirect = parse_hostname(os.environ.get("EXTRANALYZER_EB_REDIRECT_URL", "").strip())
+    return frozenset(hosts | ({redirect} if redirect else set()))
+
+
 def load_settings() -> Settings:
     password = _password()
     return Settings(data_dir=Path(os.environ.get("EXTRANALYZER_DATA_DIR", "/data")),
@@ -236,4 +262,5 @@ def load_settings() -> Settings:
                     bank=_bank_settings(),
                     sync_hours=_sync_hours(),
                     solana=_solana_settings(),
-                    helius_url=_helius_url())
+                    helius_url=_helius_url(),
+                    allowed_hosts=_allowed_hosts())

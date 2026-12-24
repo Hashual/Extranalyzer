@@ -141,3 +141,34 @@ def test_hiding_wsol_mint_keeps_native_sol():
     r = read_wallet(client, OWNER, hidden_mints=frozenset({SOL_MINT}))
     assert r.total_eur_cents == cents(2 * 150)      # le SOL natif reste compté, le jeton wSOL est masqué
     assert r.unpriced_count == 0
+
+
+def test_only_fungibles_are_kept_in_memory(monkeypatch):
+    fake, client = make([fungible(USDC, 100_000_000, 6, 1.0, "USDC")])
+    seen = []
+    read = client.assets_by_owner
+
+    def spying(owner, keep=None):
+        items, native = read(owner, keep=keep)
+        seen.extend(items)
+        return items, native
+    monkeypatch.setattr(client, "assets_by_owner", spying)
+    fake.routes["getAssetsByOwner"][0][1]["result"]["items"].append({"id": "Nft", "interface": "V1_NFT"})
+    read_wallet(client, OWNER)
+    assert {i["id"] for i in seen} == {USDC, EURC_MINT}
+
+
+def test_oversized_value_stays_unpriced():
+    """Jeton de spam à 0 décimale et à prix fictif : sa valeur dépasse ce que SQLite enregistre."""
+    _, client = make([fungible(XSTOCK, 15 * 10**18, 0, 1.0, "SPAM"), fungible(USDC, 100_000_000, 6, 1.0, "USDC")])
+    r = read_wallet(client, OWNER)
+    spam = next(p for p in r.positions if p.mint == XSTOCK)
+    assert spam.value_eur_cents is None and spam.price_eur is not None and spam.amount == 15 * 10**18
+    assert r.unpriced_count == 1 and r.total_eur_cents == cents(2 * 150 + 100)
+
+
+def test_broken_emoji_in_token_name():
+    token = fungible(USDC, 1_000_000, 6, 1.0, "TKN" + chr(0xD83D))
+    _, client = make([token])
+    found = next(p for p in read_wallet(client, OWNER).positions if p.mint == USDC)
+    assert (found.symbol, found.name) == ("TKN?", "Nom TKN?")

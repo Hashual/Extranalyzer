@@ -7,6 +7,10 @@ class ReceiptParseError(ValueError):
     """Ticket illisible ou incohérent ; le message est affichable à l'utilisateur (sans donnée de ticket)."""
 
 
+class ParserUnavailable(OSError):
+    """Le lecteur n'a pas pu être lancé : le ticket n'y est pour rien, il sera relu plus tard."""
+
+
 @dataclass
 class ReceiptLine:
     aisle: str                  # rayon lu sur le ticket

@@ -237,7 +237,9 @@ def test_secret_key_created_without_leftover_temp_file(settings):
 def test_security_headers(client):
     for path in ("/", "/static/app.js", "/api/tabs"):
         r = client.get(path)
-        assert r.headers["content-security-policy"] ==             "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        assert r.headers["content-security-policy"] == (
+            "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        assert r.headers["cross-origin-resource-policy"] == "same-origin"
         assert r.headers["x-content-type-options"] == "nosniff"
         assert r.headers["referrer-policy"] == "no-referrer"
     assert client.get("/api/tabs").headers["cache-control"] == "no-store"

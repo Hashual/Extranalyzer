@@ -72,8 +72,10 @@ def _magnitude(amount_cents: int) -> int:
 class Index:
     """Index opaque : exemples vectorisés (TF-IDF, normalisés L2).
 
-    Un index inversé par signe (trigramme -> [(position, poids)]) permet de
-    calculer les cosinus sans parcourir tous les exemples.
+    Un index inversé par signe (trigramme -> [(groupe, poids)]) permet de
+    calculer les cosinus sans parcourir tous les exemples. Un groupe réunit les
+    exemples de même libellé et de même signe, donc de même similarité : le coût
+    suit le nombre de libellés distincts, pas celui des opérations.
     Les égalités sont départagées par ordre d'insertion : le résultat dépend
     donc de l'ordre des exemples, que l'appelant doit fournir trié par id.
     """
@@ -81,21 +83,29 @@ class Index:
     def __init__(self, examples: list[Example]) -> None:
         self._n = len(examples)
         self._examples = list(examples)
-        grams = [_trigrams(e.label_norm) for e in self._examples]
-        df: Counter = Counter()
-        for g in grams:
-            df.update(g.keys())
+        counts = Counter(e.label_norm for e in self._examples)
+        grams = {label: _trigrams(label) for label in counts}
+        df: Counter = Counter()                 # en nombre d'exemples (montants nuls compris), pas de libellés
+        for label, g in grams.items():
+            for gram in g:
+                df[gram] += counts[label]
         self._df = df
         self._cache: dict[tuple[str, int], list[tuple[float, Example]]] = {}   # l'index ne change plus
-        self._inverted: dict[int, dict[str, list[tuple[int, float]]]] = {1: {}, -1: {}}
-        for pos, (example, g) in enumerate(zip(self._examples, grams)):
+        groups: dict[tuple[str, int], list[int]] = {}
+        for pos, example in enumerate(self._examples):
             sign = _sign(example.amount_cents)
             if sign == 0:
                 continue
-            vec = self._vectorize(g)
+            positions = groups.setdefault((example.label_norm, sign), [])
+            if len(positions) < K:              # au-delà, jamais parmi les K voisins : mêmes similarités
+                positions.append(pos)
+        self._groups = list(groups.values())
+        vectors = {label: self._vectorize(g) for label, g in grams.items()}
+        self._inverted: dict[int, dict[str, list[tuple[int, float]]]] = {1: {}, -1: {}}
+        for group, (label, sign) in enumerate(groups):
             postings = self._inverted[sign]
-            for gram, weight in vec.items():
-                postings.setdefault(gram, []).append((pos, weight))
+            for gram, weight in vectors[label].items():
+                postings.setdefault(gram, []).append((group, weight))
 
     def _idf(self, gram: str) -> float:
         return math.log((1 + self._n) / (1 + self._df.get(gram, 0))) + 1
@@ -124,9 +134,9 @@ class Index:
         postings = self._inverted[sign]
         dots: dict[int, float] = {}
         for gram, qw in qvec.items():
-            for pos, w in postings.get(gram, ()):
-                dots[pos] = dots.get(pos, 0.0) + qw * w
-        scored = [(sim, pos) for pos, sim in dots.items() if sim >= MIN_SIMILARITY]
+            for group, w in postings.get(gram, ()):
+                dots[group] = dots.get(group, 0.0) + qw * w
+        scored = [(sim, pos) for group, sim in dots.items() if sim >= MIN_SIMILARITY for pos in self._groups[group]]
         # arrondi pour que le bruit flottant ne casse pas les égalités (ordre d'insertion)
         scored.sort(key=lambda t: (-round(t[0], 12), t[1]))
         return [(sim, self._examples[pos]) for sim, pos in scored[:K]]

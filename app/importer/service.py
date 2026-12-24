@@ -94,7 +94,7 @@ def content_hash(section: ParsedSection) -> str:
 
 @contextmanager
 def _transaction(conn: sqlite3.Connection):
-    conn.execute("BEGIN")
+    conn.execute("BEGIN IMMEDIATE")      # attend le verrou avant de lire (voir app.store.db.transactional)
     try:
         yield
         conn.commit()

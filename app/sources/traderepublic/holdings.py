@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 
+from app.sources.base import storable, value_cents
 from app.sources.solana.holdings import Position, WalletReading
 from app.sources.traderepublic.client import PREFERRED_VENUE, Session, Stream, TRError
 
@@ -25,7 +26,6 @@ WRAPPERS = {"pea": "tax_wrapper_fr", "cto": "default"}     # enveloppe -> clé d
 ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 MAX_ADJUSTED = 11              # nombres reçus bornés à moins de 10^12 : au-delà, valeur jugée invalide
 FATAL_CODES = {"NETWORK"}      # flux coupé : la lecture échoue plutôt que de tout valoriser au prix d'achat
-MAX_CENTS = 10 ** 15           # valeur d'une position bornée (l'entier SQLite plafonne à 2^63) : au-delà, invalide
 
 
 @dataclass
@@ -47,15 +47,6 @@ def _decimal(value) -> Decimal | None:
     except ArithmeticError:
         return None
     return d if d.is_finite() and (d == 0 or d.adjusted() <= MAX_ADJUSTED) else None
-
-
-def _cents(price: Decimal, amount: Decimal) -> int | None:
-    """Valeur en centimes ; None si elle est incalculable ou démesurée (jamais enregistrable en base)."""
-    try:
-        cents = int((price * amount * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
-    except ArithmeticError:
-        return None
-    return cents if abs(cents) < MAX_CENTS else None
 
 
 def securities_accounts(session: Session) -> dict[str, str]:
@@ -98,14 +89,14 @@ def _position(stream: Stream, raw, book: PriceBook) -> Position | None:
     isin, amount = raw.get("isin"), _decimal(raw.get("netSize"))
     if not isinstance(isin, str) or not ISIN_RE.match(isin) or amount is None or amount <= 0:
         return None
-    name = raw.get("name") if isinstance(raw.get("name"), str) and raw.get("name") else isin
+    name = storable(raw["name"]) if isinstance(raw.get("name"), str) and raw["name"] else isin
     price, source = _price(stream, isin, book), "traderepublic"
-    value = _cents(price, amount) if price is not None else None
+    value = value_cents(amount, price, ROUND_HALF_UP) if price is not None else None
     if value is None:
         price, source = _decimal(raw.get("averageBuyIn")), "buy_in"
         if price is None or price < 0:
             return None
-        value = _cents(price, amount)
+        value = value_cents(amount, price, ROUND_HALF_UP)
         if value is None:
             return None
     return Position("security", amount, mint=isin, symbol=name, name=name, price_eur=price, price_source=source,

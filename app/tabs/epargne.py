@@ -7,7 +7,7 @@ destination sans id.
 import re
 import sqlite3
 from datetime import date, datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -104,21 +104,27 @@ def _savings_account(conn: sqlite3.Connection, account_id: int) -> None:
         raise HTTPException(404, "compte d'épargne introuvable")
 
 
-def _amount_cents(raw: str) -> int:
-    """Montant en euros saisi à la française : « 12345,67 », « 12 345,67 », « 12.345,67 » ou « 12345.67 ».
+# Montant sans espaces ni « € » : le point ne sépare les milliers que si une virgule suit ; deux décimales au plus.
+_AMOUNT = re.compile(r"(?=.*\d)(?:\d{1,3}(?:\.\d{3})+(?=,)|\d*)(?:[.,]\d{0,2})?", re.ASCII)
+_AMBIGUOUS = re.compile(r"\d{1,3}(?:\.\d{3})+", re.ASCII)
+
+
+def _amount_cents(raw: str, what: str = "montant", maximum: int = 100_000_000) -> int:
+    """Montant en euros saisi à la française (« 12345,67 », « 12 345,67 », « 12.345,67 » ou « 12345.67 ») -> centimes ;
+    `maximum` en euros. L'onglet Budget l'utilise aussi : une même saisie a le même sens partout.
 
     Un point suivi d'exactement trois chiffres sans virgule (« 1.234 ») est ambigu : refusé."""
-    text = raw.replace(" ", "").replace("\xa0", "").replace(" ", "").replace("€", "")
+    text = re.sub(r"[\s€]", "", raw)                                # \s : espaces insécables comprises
+    if _AMBIGUOUS.fullmatch(text):
+        raise HTTPException(422, f"{what} invalide : « {text} » est ambigu, utilisez une virgule pour les centimes "
+                                 "(ex. 1234,00)")
+    if not _AMOUNT.fullmatch(text):
+        raise HTTPException(422, f"{what} invalide : saisissez un nombre positif, au centime près (ex. 12345,67)")
     if "," in text:
-        text = text.replace(".", "").replace(",", ".")          # point = séparateur de milliers
-    elif re.fullmatch(r"\d{1,3}(\.\d{3})+", text):
-        raise HTTPException(422, "montant ambigu : utilisez une virgule pour les centimes (ex. 1234,00)")
-    try:
-        value = Decimal(text)
-    except InvalidOperation:
-        raise HTTPException(422, "montant invalide : saisissez par exemple 12345,67") from None
-    if not value.is_finite() or value < 0 or value > Decimal("100000000"):
-        raise HTTPException(422, "montant invalide : saisissez un solde positif")
+        text = text.replace(".", "").replace(",", ".")
+    value = Decimal(text)
+    if value > maximum:
+        raise HTTPException(422, f"{what} invalide : {maximum} € au plus")
     return to_cents(value)
 
 

@@ -3,13 +3,14 @@ import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
-from app.sources.base import FetchedBalance, FetchedTransaction
+from app.sources.base import FetchedBalance, FetchedTransaction, storable
 
 CURRENCY = "EUR"
 BOOKED_BALANCES = ("CLBD", "ITBD")    # soldes comptables : les soldes « disponibles » incluent les opérations en attente
 # Faute de solde comptable : OTHR, seul solde publié par certaines banques (Trade Republic). Les soldes « disponibles »
 # (ITAV, CLAV, XPCD…) restent écartés.
 FALLBACK_BALANCES = ("OTHR",)
+MAX_AMOUNT = 10 ** 12         # au-delà, montant jugé invalide (en centimes, l'entier SQLite plafonne à 2^63)
 
 
 def _date(value) -> date | None:
@@ -28,11 +29,11 @@ def _amount(value) -> tuple[Decimal, object] | None:
         amount = Decimal(str(value["amount"]))
     except InvalidOperation:
         return None
-    return (amount, value.get("currency")) if amount.is_finite() else None
+    return (amount, value.get("currency")) if amount.is_finite() and abs(amount) < MAX_AMOUNT else None
 
 
 def _clean(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s+", " ", storable(text)).strip()
 
 
 def is_booked(tx: dict) -> bool:
@@ -58,7 +59,7 @@ def label_of(tx: dict) -> str:
 
 
 def convert_transaction(tx: dict) -> FetchedTransaction | None:
-    """Opération en euros, ou None si elle est inutilisable (devise, montant ou date absents)."""
+    """Opération en euros, ou None si elle est inutilisable (devise, date, montant absent ou démesuré)."""
     parsed = _amount(tx.get("transaction_amount"))
     if parsed is None or parsed[1] != CURRENCY:
         return None

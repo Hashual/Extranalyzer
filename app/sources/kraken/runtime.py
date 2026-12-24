@@ -19,7 +19,7 @@ from app.sources.enablebanking.link import Runner
 from app.sources.kraken.client import BASE_URL, AuthError, KrakenClient, KrakenError, RateLimited, decode_secret
 from app.sources.kraken.holdings import read_account
 from app.sources.solana import wallets
-from app.sources.solana.runtime import RefreshBusy, RefreshSummary
+from app.sources.solana.runtime import RefreshBusy, RefreshSummary, record_result
 
 log = logging.getLogger(__name__)
 
@@ -164,19 +164,8 @@ class KrakenRuntime:
             except Exception as exc:     # noqa: BLE001 — réponse mal formée : erreur enregistrée, pas de plantage
                 error = f"réponse inattendue de Kraken ({type(exc).__name__})"
                 log.error("lecture du compte Kraken impossible (%s)", type(exc).__name__)
-            taken_at = self._clock().isoformat()
-
-            def record(conn):
-                if conn.execute("SELECT 1 FROM wallets WHERE id = ?", (target,)).fetchone() is None:
-                    return False         # compte retiré pendant la lecture réseau
-                if reading is not None:
-                    wallets.record_reading(conn, target, taken_at, reading)
-                else:
-                    wallets.record_error(conn, target, taken_at, error)
-                return True
-            recorded = self._write(_committed(record))
-            summary = RefreshSummary(refreshed=int(recorded and reading is not None),
-                                     errors=int(recorded and reading is None))
+            recorded = record_result(self._write, target, self._clock().isoformat(), reading, error)
+            summary = RefreshSummary(refreshed=int(recorded is True), errors=int(recorded is False))
             log.info("actualisation du compte Kraken (%s) : %d relevé(s), %d erreur(s)", trigger,
                      summary.refreshed, summary.errors)
             return summary

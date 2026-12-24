@@ -16,7 +16,7 @@ from typing import TypeVar
 from app.config import BankSettings
 from app.importer.amounts import to_cents
 from app.importer.service import OnNewTransactions
-from app.sources.base import AccountFetch
+from app.sources.base import AccountFetch, storable
 from app.sources.enablebanking import SOURCE
 from app.sources.enablebanking.client import Client, EnableBankingError, RateLimited, SessionExpired
 from app.sources.enablebanking.convert import convert_transaction, is_booked, pick_balance
@@ -176,7 +176,7 @@ def complete_connection(conn: sqlite3.Connection, client: Client, session: dict,
         valid_until = _iso(_parse(str(access.get("valid_until"))))
     except ValueError:
         valid_until = _iso(now + timedelta(seconds=DEFAULT_CONSENT_S))
-    aspsp_name, aspsp_country = str(aspsp.get("name", "")), str(aspsp.get("country", ""))
+    aspsp_name, aspsp_country = storable(str(aspsp.get("name", ""))), str(aspsp.get("country", ""))
     link_id = conn.execute(
         "INSERT INTO bank_links(provider, session_id, aspsp_name, aspsp_country, valid_until, status, created_at) "
         "VALUES (?, ?, ?, ?, ?, 'active', ?)",
@@ -205,7 +205,7 @@ def _register_account(conn: sqlite3.Connection, link_id: int, account: dict) -> 
     iban = ident.get("iban") if isinstance(ident.get("iban"), str) else None
     id_hash = account.get("identification_hash") if isinstance(account.get("identification_hash"), str) else None
     name = account.get("name") or account.get("product") or account.get("details")
-    values = (link_id, account["uid"], id_hash, iban, name if isinstance(name, str) else None,
+    values = (link_id, account["uid"], id_hash, iban, storable(name) if isinstance(name, str) else None,
               account.get("currency"), account.get("cash_account_type"))
     previous = None
     if id_hash:
@@ -276,8 +276,9 @@ def _create_account(conn: sqlite3.Connection, external_id: int) -> int:
                         (number, label, account_kind(kind, name), SOURCE)).lastrowid
 
 
-def set_kind(conn: sqlite3.Connection, external_id: int, kind: str) -> None:
-    """Change le type (courant ou épargne) du compte « API seulement » rattaché à un compte bancaire.
+def set_kind(conn: sqlite3.Connection, external_id: int, kind: str) -> bool:
+    """Change le type (courant ou épargne) du compte « API seulement » rattaché à un compte bancaire ; renvoie True
+    si le type a changé (l'appelant repasse alors le classement).
     Un compte issu des relevés PDF garde le type donné par ses relevés."""
     if kind not in API_KINDS:
         raise ValueError(f"type de compte invalide : {str(kind)[:20]!r}")
@@ -287,7 +288,7 @@ def set_kind(conn: sqlite3.Connection, external_id: int, kind: str) -> None:
         raise LookupError(f"compte bancaire {external_id} introuvable ou non rattaché")
     if row[1] != SOURCE:
         raise ValueError("le type d'un compte issu des relevés PDF ne se change pas ici")
-    conn.execute("UPDATE accounts SET kind = ? WHERE id = ?", (kind, row[0]))
+    return conn.execute("UPDATE accounts SET kind = ? WHERE id = ? AND kind != ?", (kind, row[0], kind)).rowcount > 0
 
 
 def set_label(conn: sqlite3.Connection, external_id: int, label: str) -> None:
@@ -352,6 +353,23 @@ def revoke(conn: sqlite3.Connection, link_id: int | None = None) -> list[str]:
     return sessions
 
 
+# `last_error` d'un lien révoqué ou remplacé (jamais affiché) dont la session reste ouverte côté banque
+CLOSURE_PENDING = "fermeture de la session à refaire"
+
+
+def mark_closure(conn: sqlite3.Connection, session_id: str, closed: bool) -> None:
+    """Retient (ou oublie) qu'une session d'un lien révoqué ou remplacé reste à fermer."""
+    conn.execute("UPDATE bank_links SET last_error = ? WHERE session_id = ? AND status IN ('revoked', 'replaced')",
+                 (None if closed else CLOSURE_PENDING, session_id))
+
+
+def unclosed_sessions(conn: sqlite3.Connection, now: datetime) -> list[str]:
+    """Sessions restées ouvertes après une déconnexion ou un renouvellement, hors consentements arrivés à échéance."""
+    return [s for (s,) in conn.execute(
+        "SELECT session_id FROM bank_links WHERE status IN ('revoked', 'replaced') AND last_error = ? "
+        "AND valid_until > ? ORDER BY id", (CLOSURE_PENDING, _iso(now)))]
+
+
 # --- Synchronisation ------------------------------------------------------------------------------------------
 
 @dataclass
@@ -371,10 +389,14 @@ class SyncSummary:
     message: str | None
 
 
-def _date_from(conn: sqlite3.Connection, account_id: int) -> date | None:
+def _date_from(conn: sqlite3.Connection, account_id: int, today: date) -> date | None:
+    """Début de la fenêtre à demander. Une opération datée en avance (débit différé, date erronée) ne compte pas :
+    la fenêtre commencerait après elle et les opérations des jours suivants ne seraient jamais demandées. Une date
+    vide (« 0001-01-01 ») non plus : reculer de dix jours déborderait du calendrier."""
     limit = frontier(conn, account_id)
-    last = conn.execute("SELECT MAX(op_date) FROM transactions WHERE account_id = ? AND source = ?",
-                        (account_id, SOURCE)).fetchone()[0]
+    last = conn.execute("SELECT MAX(op_date) FROM transactions WHERE account_id = ? AND source = ? "
+                        "AND op_date BETWEEN '1970-01-01' AND ?",
+                        (account_id, SOURCE, today.isoformat())).fetchone()[0]
     starts = [d for d in (limit and limit + timedelta(days=1),
                           last and date.fromisoformat(last) - timedelta(days=LOOKBACK_DAYS)) if d is not None]
     return max(starts) if starts else None
@@ -396,7 +418,7 @@ def fetch_all(conn: sqlite3.Connection, client: Client, now: datetime,
     for external_id, link_id, uid, account_id, last_sync in rows:
         if link_id in stopped:
             continue
-        start = _date_from(conn, account_id)
+        start = _date_from(conn, account_id, now.date())
         # « longest » : première synchro d'un lien, ou fenêtre plus ancienne que ce que la banque garde (~90 jours)
         old = start is None or start < now.date() - timedelta(days=LONG_WINDOW_DAYS)
         try:
@@ -420,15 +442,66 @@ def fetch_all(conn: sqlite3.Connection, client: Client, now: datetime,
     return results
 
 
+def _store_account(conn: sqlite3.Connection, r: Fetched, now: datetime) -> tuple[list[int], int]:
+    """Écrit les opérations et le solde d'un compte ; renvoie (ids insérés, opérations avant la frontière)."""
+    ids, before = store_fetch(conn, SOURCE, r.fetch)
+    gap = balance_gap(conn, r.fetch.account_id, r.fetch.balance)
+    accepted = conn.execute("SELECT accepted_gap_cents FROM external_accounts WHERE id = ?",
+                            (r.external_id,)).fetchone()[0]
+    balance = r.fetch.balance
+    conn.execute("UPDATE external_accounts SET last_sync_at = ?, balance_cents = ?, balance_date = ?, "
+                 "balance_gap_cents = ?, last_error = NULL WHERE id = ?",
+                 (_iso(now), None if balance is None else to_cents(balance.amount),
+                  None if balance is None else balance.reference_date.isoformat(),
+                  None if gap is None else gap - accepted, r.external_id))
+    return ids, before
+
+
+def _isolated(conn: sqlite3.Connection, r: Fetched, now: datetime) -> tuple[list[int], int]:
+    """`_store_account` dans un point de reprise : une valeur que SQLite refuse n'annule que ce compte (`r.error` est
+    alors renseigné). Une panne de la base elle-même (disque plein, verrou) annule toute la synchro."""
+    conn.execute("SAVEPOINT compte")
+    try:
+        stored = _store_account(conn, r, now)
+    except sqlite3.OperationalError:
+        raise
+    except Exception as exc:      # noqa: BLE001 — enregistrée sur le compte, les autres sont importés
+        conn.execute("ROLLBACK TO compte")
+        log.warning("compte bancaire %d : écriture impossible (%s)", r.external_id, type(exc).__name__)
+        r.error = EnableBankingError(0, "UNEXPECTED", f"réponse inattendue ({type(exc).__name__})")
+        stored = [], 0
+    conn.execute("RELEASE compte")
+    return stored
+
+
+def _still_wanted(conn: sqlite3.Connection, r: Fetched, messages: list[str]) -> bool:
+    """Faux si l'utilisateur a rattaché ailleurs, ignoré ou déconnecté le compte pendant les appels réseau : ses
+    opérations iraient dans l'ancien compte, puis une seconde fois dans le nouveau. Le compte garde son `last_sync_at` :
+    la synchro suivante le relit. Un lien renouvelé entre-temps reste valable (le compte suit le nouveau lien)."""
+    row = conn.execute("SELECT e.account_id, e.ignored, l.status FROM external_accounts e "
+                       "JOIN bank_links l ON l.id = e.link_id WHERE e.id = ?", (r.external_id,)).fetchone()
+    if row is None or row[1] or row[2] != "active":
+        return False
+    if r.fetch is not None and row[0] != r.fetch.account_id:
+        messages.append("rattachement modifié pendant la synchro : le compte sera relu à la prochaine")
+        return False
+    return True
+
+
 def write_sync(conn: sqlite3.Connection, results: list[Fetched], trigger: str, on_new: OnNewTransactions,
                started: datetime, now: datetime) -> SyncSummary:
     """Écrit le résultat d'une récupération : opérations, soldes, erreurs, journal ; une passe de classement."""
     pending: list[int] = []
     added = skipped = errors = 0
     messages: list[str] = []
+    synced_links: set[int] = set()
     failed_links: set[int] = set()
     for r in results:
-        if r.error is not None:
+        if not _still_wanted(conn, r, messages):
+            continue
+        if r.error is None:
+            ids, before = _isolated(conn, r, now)
+        if r.error is not None:      # récupération ou écriture impossible
             errors += 1
             failed_links.add(r.link_id)
             messages.append(r.error.message)
@@ -440,22 +513,14 @@ def write_sync(conn: sqlite3.Connection, results: list[Fetched], trigger: str, o
                              (_iso(now + RATE_LIMIT_PAUSE), r.error.message, r.link_id))
             conn.execute("UPDATE external_accounts SET last_error = ? WHERE id = ?", (r.error.message, r.external_id))
             continue
-        ids, before = store_fetch(conn, SOURCE, r.fetch)
+        synced_links.add(r.link_id)
         pending += ids
         added, skipped, errors = added + len(ids), skipped + before, errors + r.fetch.rejected
         if r.fetch.rejected:
             messages.append(f"{r.fetch.rejected} opération(s) inutilisable(s) écartée(s)")
-        gap = balance_gap(conn, r.fetch.account_id, r.fetch.balance)
-        accepted = conn.execute("SELECT accepted_gap_cents FROM external_accounts WHERE id = ?",
-                                (r.external_id,)).fetchone()[0]
-        balance = r.fetch.balance
-        conn.execute("UPDATE external_accounts SET last_sync_at = ?, balance_cents = ?, balance_date = ?, "
-                     "balance_gap_cents = ?, last_error = NULL WHERE id = ?",
-                     (_iso(now), None if balance is None else to_cents(balance.amount),
-                      None if balance is None else balance.reference_date.isoformat(),
-                      None if gap is None else gap - accepted, r.external_id))
-    for link_id in {r.link_id for r in results} - failed_links:
-        conn.execute("UPDATE bank_links SET last_error = NULL, retry_after = NULL WHERE id = ?", (link_id,))
+    for link_id in synced_links - failed_links:      # « active » : `last_error` d'un lien fermé sert à _close_sessions
+        conn.execute("UPDATE bank_links SET last_error = NULL, retry_after = NULL WHERE id = ? AND status = 'active'",
+                     (link_id,))
     paused = conn.execute("SELECT MIN(retry_after) FROM bank_links WHERE status = 'active' AND retry_after > ?",
                           (_iso(now),)).fetchone()[0]
     if paused is not None:
@@ -477,7 +542,7 @@ def sync(read: Runner, write: Runner, client: Client, trigger: str, on_new: OnNe
     results = read(lambda conn: fetch_all(conn, client, started, link_id))
 
     def run(conn: sqlite3.Connection) -> SyncSummary:
-        conn.execute("BEGIN")
+        conn.execute("BEGIN IMMEDIATE")      # attend le verrou avant de lire (voir app.store.db.transactional)
         try:
             summary = write_sync(conn, results, trigger, on_new, started, clock())
             conn.commit()

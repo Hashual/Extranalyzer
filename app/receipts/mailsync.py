@@ -2,8 +2,13 @@
 
 Gmail n'est jamais modifié : `select(readonly=True)` et `BODY.PEEK[]` ; aucun drapeau, aucune copie,
 aucune suppression. Aucun journal ne contient d'adresse, de mot de passe ni de contenu de ticket.
+
+L'expéditeur est arbitraire : un mail trop gros ou illisible est ignoré et signalé, et la relève passe au suivant.
+Seule une panne passagère (réseau, base, disque) arrête un passage ; le message sera alors rejoué.
 """
-import email
+import contextlib
+import email.feedparser
+import email.message
 import email.policy
 import imaplib
 import logging
@@ -11,14 +16,14 @@ import sqlite3
 import ssl
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TypeVar
 
 from app.config import MailSettings
 from app.receipts.base import ReceiptParser
-from app.receipts.service import ingest_file
+from app.receipts.service import Analysis, analyse, ingest_file, to_analyse
 from app.store.db import transactional
 
 log = logging.getLogger(__name__)
@@ -29,6 +34,15 @@ Write = Callable[[Callable[[sqlite3.Connection], T]], T]
 HOST, PORT, TIMEOUT_S = "imap.gmail.com", 993, 60
 MAX_ERROR_LEN = 160
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024   # un ticket fait quelques centaines de Ko ; au-delà : ignoré
+# Un mail se décode en plusieurs copies en mémoire : borné dès le téléchargement. Une pièce jointe de la taille
+# maximale en pèse 14 une fois encodée.
+MAX_MESSAGE_BYTES = 15 * 1024 * 1024
+# Un mail de caisse porte un ou deux PDF. Un PDF hostile peut coûter une minute de lecture, et un seul mail en contenir
+# des milliers : au-delà, les suivants sont ignorés et signalés.
+MAX_PDFS = 50
+TOO_BIG = "message trop volumineux ignoré"
+TOO_MANY = f"message de plus de {MAX_PDFS} PDF : les suivants sont ignorés"
+UNREADABLE = "message illisible ignoré"
 
 
 @dataclass
@@ -84,39 +98,64 @@ def _new_uids(imap, last: int) -> list[int]:
     return sorted(u for u in map(int, (data[0] or b"").split()) if u > last)
 
 
-def _fetch_raw(imap, uid: int) -> bytes | None:
-    typ, data = imap.uid("FETCH", str(uid), "(BODY.PEEK[])")
-    if typ != "OK":
-        return None
-    for item in data:
-        if isinstance(item, tuple):
-            return item[1]
-    return None
+def _fetch_raw(imap, uid: int) -> bytes:
+    """Le message, ou ses MAX_MESSAGE_BYTES + 1 premiers octets : un de plus que permis suffit à le savoir trop gros."""
+    typ, data = imap.uid("FETCH", str(uid), f"(BODY.PEEK[]<0.{MAX_MESSAGE_BYTES + 1}>)")
+    if typ == "OK":
+        for item in data:
+            if isinstance(item, tuple):
+                return item[1]
+    raise MailboxError("lecture du message refusée")
+
+
+def _parse_message(raw: bytes) -> tuple[str | None, list[tuple[str, bytes]]]:
+    """(Message-ID, PDF joints). Donné par morceaux : `message_from_bytes` demanderait deux fois plus de mémoire."""
+    parser = email.feedparser.BytesFeedParser(policy=email.policy.default)
+    for start in range(0, len(raw), 65536):
+        parser.feed(raw[start:start + 65536])
+    msg = parser.close()
+    return (msg["Message-ID"] or "").strip() or None, _pdf_attachments(msg)
+
+
+def _open_message(raw: bytes) -> tuple[str | None, list[tuple[str, bytes]], str | None]:
+    """(Message-ID, PDF joints, raison d'ignorer le message ou une partie de ses PDF)."""
+    if len(raw) > MAX_MESSAGE_BYTES:
+        return None, [], TOO_BIG
+    try:
+        message_id, pdfs = _parse_message(raw)
+        return message_id, pdfs[:MAX_PDFS], TOO_MANY if len(pdfs) > MAX_PDFS else None
+    except Exception as exc:        # noqa: BLE001 - mail quelconque : le module email lève de tout, même RecursionError
+        log.warning("mail illisible : %s", type(exc).__name__)
+        return None, [], UNREADABLE
 
 
 def fetch_new(cfg: MailSettings, state: dict[str, tuple[int | None, int]], connect=imaplib.IMAP4_SSL,
-              errors: dict[str, str] | None = None) -> Iterator[FetchedMessage]:
-    """Messages nouveaux de chaque libellé, un par un (mémoire bornée).
+              errors: dict[str, str] | None = None,
+              should_stop: Callable[[], bool] = lambda: False) -> Iterator[FetchedMessage]:
+    """Messages nouveaux de chaque libellé, un par un (mémoire bornée), jusqu'à ce que `should_stop` le demande.
 
     `state` : {libellé: (uidvalidity connue, dernier UID traité)}. Un libellé inaccessible est noté dans
-    `errors` (si fourni) et le suivant est traité ; une erreur de connexion se propage.
+    `errors` (si fourni) et le suivant est traité ; une erreur de connexion se propage. Un message ignoré y est noté
+    aussi, et rendu sans pièce jointe pour que la relève avance.
     """
     imap = connect(HOST, PORT, ssl_context=ssl.create_default_context(), timeout=TIMEOUT_S)
     try:
         imap.login(cfg.user, cfg.app_password)
         for label, store in cfg.labels:
+            if should_stop():
+                return
             known_validity, last = state.get(label, (None, 0))
             try:
                 validity = _select(imap, label)
                 if known_validity is not None and known_validity != validity:
                     last = 0            # les UID ont été renumérotés : on repart de zéro
                 for uid in _new_uids(imap, last):
-                    raw = _fetch_raw(imap, uid)
-                    if raw is None:
-                        raise MailboxError("lecture du message refusée")
-                    msg = email.message_from_bytes(raw, policy=email.policy.default)
-                    message_id = (msg["Message-ID"] or "").strip() or None
-                    yield FetchedMessage(label, store, validity, uid, message_id, _pdf_attachments(msg))
+                    if should_stop():
+                        return
+                    message_id, attachments, skipped = _open_message(_fetch_raw(imap, uid))
+                    if skipped and errors is not None:
+                        errors[label] = skipped
+                    yield FetchedMessage(label, store, validity, uid, message_id, attachments)
             except MailboxError as exc:
                 if errors is None:
                     raise
@@ -151,28 +190,52 @@ def _prepare(cfg: MailSettings, now: str) -> Callable[[sqlite3.Connection], dict
     return transactional(run)
 
 
-def _ingest_message(msg: FetchedMessage, receipts_dir: Path,
-                    parsers: list[ReceiptParser]) -> Callable[[sqlite3.Connection], int]:
-    """Une transaction par message : ses pièces jointes et l'avancement de `last_uid` réussissent ensemble."""
-    def run(conn: sqlite3.Connection) -> int:
+def _known_message(conn: sqlite3.Connection, msg: FetchedMessage) -> bool:
+    """Mail déjà relevé, ou dont le ticket a été supprimé."""
+    return msg.message_id is not None and conn.execute(
+        "SELECT 1 FROM receipts WHERE message_id=? UNION ALL SELECT 1 FROM receipt_tombstones WHERE key=?",
+        (msg.message_id, msg.message_id)).fetchone() is not None
+
+
+def _analyse_message(msg: FetchedMessage, write: Write, parsers: list[ReceiptParser]) -> list[Analysis | None]:
+    """Lit les PDF du message avant d'ouvrir la transaction qui les rangera ; None pour ceux qui ne le seront pas."""
+    def wanted(conn: sqlite3.Connection) -> list[bool]:
+        known = _known_message(conn, msg)
+        return [not known and to_analyse(conn, data, origin="imap", message_id=msg.message_id)
+                for _, data in msg.attachments]
+    return [analyse(data, name, parsers, msg.store) if new else None
+            for (name, data), new in zip(msg.attachments, write(wanted))]
+
+
+def _ingest_message(msg: FetchedMessage, receipts_dir: Path, parsers: list[ReceiptParser],
+                    analyses: list[Analysis | None],
+                    should_stop: Callable[[], bool]) -> Callable[[sqlite3.Connection], int | None]:
+    """Une transaction par message : ses pièces jointes et l'avancement de `last_uid` réussissent ensemble.
+
+    Rend le nombre de fichiers rangés, -1 pour un message déjà connu, None si la relève a été arrêtée. L'arrêt est
+    testé sous le verrou d'écriture : une relève arrêtée ne défait jamais une remise à zéro (`reset_state`).
+    """
+    def run(conn: sqlite3.Connection) -> int | None:
+        if should_stop():
+            return None
         files = 0
-        known = msg.message_id and (
-            conn.execute("SELECT 1 FROM receipts WHERE message_id=?", (msg.message_id,)).fetchone()
-            or conn.execute("SELECT 1 FROM receipt_tombstones WHERE key=?", (msg.message_id,)).fetchone())
+        known = _known_message(conn, msg)
         if not known:
-            for name, data in msg.attachments:
+            for (name, data), analysis in zip(msg.attachments, analyses):
                 result = ingest_file(conn, data, name, receipts_dir, parsers, origin="imap",
-                                     store=msg.store, message_id=msg.message_id)
+                                     store=msg.store, message_id=msg.message_id, analysis=analysis)
                 files += result.outcome in ("stored", "slip")
         conn.execute("UPDATE mail_sync SET last_uid=?, uidvalidity=? WHERE label=?",
                      (msg.uid, msg.uidvalidity, msg.label))
-        return -1 if known else files        # -1 : message déjà connu, ignoré
+        return -1 if known else files
     return transactional(run)
 
 
-def _finish(cfg: MailSettings, now: str, label_errors: dict[str, str],
-            global_error: str | None) -> Callable[[sqlite3.Connection], None]:
+def _finish(cfg: MailSettings, now: str, label_errors: dict[str, str], global_error: str | None,
+            should_stop: Callable[[], bool]) -> Callable[[sqlite3.Connection], None]:
     def run(conn: sqlite3.Connection) -> None:
+        if should_stop():           # passage inachevé, peut-être sur une boîte qui n'est plus la bonne
+            return
         for label, _ in cfg.labels:
             error = global_error or label_errors.get(label)
             if error:
@@ -185,25 +248,41 @@ def _finish(cfg: MailSettings, now: str, label_errors: dict[str, str],
 
 
 def sync_once(cfg: MailSettings, write: Write, receipts_dir: Path, parsers: list[ReceiptParser],
-              connect=imaplib.IMAP4_SSL) -> dict:
-    """Un passage de relève. Ne lève jamais d'erreur de réseau ou d'IMAP : elle est inscrite dans mail_sync."""
+              connect=imaplib.IMAP4_SSL, *, should_stop: Callable[[], bool] = lambda: False) -> dict:
+    """Un passage de relève. Ne lève jamais d'erreur de réseau ou d'IMAP : elle est inscrite dans mail_sync.
+
+    `should_stop` : abandonne le passage avant le message suivant ; une reconnexion reprendra au même endroit.
+    """
     now = _now()
     state = write(_prepare(cfg, now))
     messages = files = 0
     label_errors: dict[str, str] = {}
     global_error = None
     try:
-        for msg in fetch_new(cfg, state, connect, label_errors):
-            count = write(_ingest_message(msg, receipts_dir, parsers))
-            if count >= 0:
-                messages += 1
-                files += count
+        # closing : la connexion IMAP se ferme aussitôt, même si la boucle s'interrompt
+        with contextlib.closing(fetch_new(cfg, state, connect, label_errors, should_stop)) as inbox:
+            for msg in inbox:
+                try:
+                    analyses = _analyse_message(msg, write, parsers)
+                    count = write(_ingest_message(msg, receipts_dir, parsers, analyses, should_stop))
+                except (sqlite3.Error, OSError):        # panne passagère : ce message sera rejoué
+                    raise
+                except Exception as exc:    # noqa: BLE001 - rejouer ce message bloquerait la relève pour toujours
+                    log.warning("mail ignoré : %s", type(exc).__name__)
+                    label_errors[msg.label] = UNREADABLE
+                    empty = replace(msg, message_id=None, attachments=[])
+                    count = write(_ingest_message(empty, receipts_dir, parsers, [], should_stop))
+                if count is None:
+                    break
+                if count >= 0:
+                    messages += 1
+                    files += count
     except (imaplib.IMAP4.error, OSError, ssl.SSLError, sqlite3.Error) as exc:
         global_error = _short_error(exc, cfg)
     except Exception as exc:        # noqa: BLE001 - la relève ne doit jamais lever ; l'échec est visible dans mail_sync
         log.exception("relève des tickets interrompue")
         global_error = _short_error(exc, cfg)
-    write(_finish(cfg, _now(), label_errors, global_error))
+    write(_finish(cfg, _now(), label_errors, global_error, should_stop))
     error = global_error or next(iter(label_errors.values()), None)
     if error:
         log.warning("relève des tickets : %s", error)
@@ -230,7 +309,14 @@ class MailSyncThread(threading.Thread):
             # avec les anciens identifiants
             if self._stopping.is_set():
                 return {"messages": 0, "files": 0, "error": None}
-            return sync_once(self._cfg, self._write, self._dir, self._parsers, self._connect)
+            return sync_once(self._cfg, self._write, self._dir, self._parsers, self._connect,
+                             should_stop=self._stopping.is_set)
+
+    def reset_state(self) -> None:
+        """Oublie où en était la relève : les UID d'une boîte ne valent rien dans une autre, même si leur UIDVALIDITY
+        coïncide. Relire une boîte ne double rien (dédoublonnage par Message-ID et par empreinte)."""
+        self._write(transactional(lambda conn: conn.execute(
+            "UPDATE mail_sync SET uidvalidity=NULL, last_uid=0, last_success_at=NULL, last_error=NULL")))
 
     def run(self) -> None:
         while not self._stopping.is_set():

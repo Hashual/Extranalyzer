@@ -7,7 +7,7 @@ relié ou non. Les tickets ne dépendent pas du sélecteur de comptes ; les déb
 (« non détaillé ») et les débits reliés hors Courses le suivent, comme les autres onglets.
 
 Les écritures passent par `app.state.write` (le verrou d'écriture de l'application), chacune dans sa
-transaction.
+transaction ; la lecture d'un PDF, qui peut durer, se fait toujours en dehors.
 """
 import logging
 import re
@@ -30,15 +30,17 @@ from app.importer.amounts import from_cents
 from app.receipts import PARSERS_RECEIPTS
 from app.receipts.mailruntime import MailNotConfigured
 from app.receipts.matching import candidates, link_manual, match_receipts
-from app.receipts.service import FileResult, delete_receipt, ingest_file, reread
+from app.receipts.model import ParserUnavailable
+from app.receipts.service import FileResult, analyse, delete_receipt, ingest_file, reread_each, to_analyse
 from app.store.db import transactional
+from app.store.repo import fold
 from app.tabs._params import Scope, scope
 from app.tabs.registry import Tab
 from app.web_json import to_jsonable
 
 log = logging.getLogger(__name__)
 
-COURSES = "Courses"             # catégorie racine des courses
+COURSES = "Courses"             # nom d'origine de la catégorie racine des courses (elle peut être renommée)
 UNSORTED = "À ranger"           # pseudo-famille (id 0) des rayons sans famille
 PAYMENT_METHODS = ("card", "meal_voucher", "voucher", "cash", "other")
 EVERYTHING = Period(date.min, date.max)     # pour ne garder que le filtre de comptes de scope_clause
@@ -80,9 +82,19 @@ def _bounds(p: Period) -> list[str]:
     return [p.start.isoformat(), p.end.isoformat()]
 
 
-def _courses_root(conn: sqlite3.Connection) -> int:
-    row = conn.execute("SELECT id FROM categories WHERE parent_id IS NULL AND name = ?", (COURSES,)).fetchone()
-    return row[0] if row else -1        # -1 : aucune catégorie (sous-arbre vide)
+def _courses_category(conn: sqlite3.Connection) -> tuple[int, str] | None:
+    """(identifiant, nom) de la racine de dépense des courses : celle qui s'appelle encore « Courses » ou, si elle a
+    été renommée ou remplacée, celle qui classe le plus de débits reliés à des tickets. None : introuvable."""
+    roots = conn.execute("SELECT id, name FROM categories WHERE parent_id IS NULL AND kind = 'expense' "
+                         "ORDER BY name != ?, id", (COURSES,)).fetchall()
+    for category in roots:
+        if fold(category[1]) == fold(COURSES):
+            return category
+    return conn.execute(
+        "SELECT root.id, root.name FROM receipts r JOIN transactions t ON t.tx_key = r.tx_key "
+        "JOIN categories c ON c.id = t.category_id JOIN categories root ON root.id = COALESCE(c.parent_id, c.id) "
+        "WHERE r.status = 'ok' AND r.link_broken = 0 AND root.parent_id IS NULL AND root.kind = 'expense' "
+        "GROUP BY root.id ORDER BY COUNT(*) DESC, root.id LIMIT 1").fetchone()
 
 
 def _cents_or_none(cents: int | None) -> Decimal | None:
@@ -143,7 +155,8 @@ def _counts(conn: sqlite3.Connection) -> dict[str, int]:
 
 @router.get("/summary")
 def summary(conn: Conn, s: Annotated[Scope, Depends(scope)]):
-    root = _courses_root(conn)
+    category = _courses_category(conn)
+    root = category[0] if category else -1      # -1 : sous-arbre vide
     current = _family_cents(conn, s.period)
     previous = _family_cents(conn, s.compare) if s.compare else {}
     undetailed = _undetailed_cents(conn, s, s.period, root)
@@ -165,6 +178,7 @@ def summary(conn: Conn, s: Annotated[Scope, Depends(scope)]):
         "undetailed_compare": from_cents(_undetailed_cents(conn, s, s.compare, root)) if s.compare else None,
         "counts": _counts(conn),
         "out_of_courses": _out_of_courses(conn, s, root),
+        "courses_category": {"id": category[0], "name": category[1]} if category else None,
     })
 
 
@@ -416,14 +430,16 @@ def _safe_name(name: str | None) -> str:
 
 @router.post("/upload")
 async def upload(request: Request, files: Annotated[list[UploadFile], File()]):
-    """Chaque fichier est ingéré dans sa propre transaction, puis les tickets sont rapprochés."""
+    """Chaque fichier est lu, puis ingéré dans sa propre transaction ; les tickets sont ensuite rapprochés."""
     state = request.app.state
     max_bytes = state.max_upload_bytes
 
     def ingest(data: bytes, name: str) -> FileResult:
         try:
+            new = state.write(lambda conn: to_analyse(conn, data, origin="upload"))
+            analysis = analyse(data, name, PARSERS_RECEIPTS) if new else None
             return state.write(transactional(lambda conn: ingest_file(
-                conn, data, name, state.receipts_dir, PARSERS_RECEIPTS, origin="upload")))
+                conn, data, name, state.receipts_dir, PARSERS_RECEIPTS, origin="upload", analysis=analysis)))
         except Exception as exc:     # fichier hostile ou inattendu : rejeté, le serveur continue
             log.error("échec de l'ingestion d'un ticket (%s)", type(exc).__name__)
             return FileResult(name, "rejected", message="échec de l'analyse du ticket")
@@ -464,11 +480,15 @@ async def sync_now(request: Request):
 def reread_all(request: Request):
     state = request.app.state
 
-    def run(conn: sqlite3.Connection) -> dict:
-        counts = reread(conn, state.receipts_dir, PARSERS_RECEIPTS)
-        match_receipts(conn)
-        return dict(counts)
-    return state.write(transactional(run))
+    def in_transaction(fn):
+        return state.write(transactional(fn))
+    try:
+        counts = reread_each(in_transaction, state.receipts_dir, PARSERS_RECEIPTS)
+    except ParserUnavailable:
+        raise HTTPException(503, "lecture des tickets indisponible pour le moment : réessayez plus tard") from None
+    finally:
+        in_transaction(match_receipts)          # une relecture interrompue a pu changer des tickets
+    return dict(counts)
 
 
 TAB = Tab("courses", "Courses", 25, router, group="operations")

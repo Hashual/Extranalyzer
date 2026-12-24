@@ -60,7 +60,7 @@ def _category_filter(raw: str | None) -> tuple[str, list]:
         return "", []
     if raw == "none":
         return " AND t.category_id IS NULL", []
-    if not raw.isdigit():
+    if not (raw.isascii() and raw.isdigit() and len(raw) <= 18):     # « ² » est un chiffre pour isdigit, pas pour int
         raise HTTPException(422, "category : identifiant ou « none » attendu")
     cid = int(raw)       # une racine inclut ses sous-catégories
     return " AND (t.category_id = ? OR c.parent_id = ?)", [cid, cid]

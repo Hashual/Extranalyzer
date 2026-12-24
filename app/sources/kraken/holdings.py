@@ -15,7 +15,7 @@
 import re
 from decimal import Decimal
 
-from app.importer.amounts import to_cents
+from app.sources.base import value_cents
 from app.sources.kraken.client import AuthError, KrakenClient, KrakenError
 from app.sources.solana.holdings import EURC_MINT, SOL_MINT, Position, WalletReading
 
@@ -175,7 +175,7 @@ def read_account(client: KrakenClient, hidden_mints: frozenset[str] = frozenset(
         positions.append(Position(
             kind, amount, mint=KNOWN_MINTS.get(symbol, symbol), symbol=symbol,
             name=FIAT_NAMES.get(symbol), price_eur=price, price_source=None if price is None else "kraken",
-            value_eur_cents=None if price is None else to_cents(amount * price)))
+            value_eur_cents=None if price is None else value_cents(amount, price)))
     counted = [p for p in positions if not (p.kind == "token" and p.mint in hidden_mints)]
     return WalletReading(
         positions=positions,

@@ -18,8 +18,8 @@ from pydantic import BaseModel
 from app.analytics.periods import month_keys
 from app.analytics.totals import (ANALYSIS_FROM, INTERNAL_TRANSFERS, PAIRED_UNCLASSIFIED, SIGNED_AMOUNT,
                                    by_category, scope_clause, totals)
-from app.classify.categories import (CategoryConflict, CategoryNotFound, create_category, delete_category,
-                                     rename_category, usage)
+from app.classify.categories import (CategoryConflict, CategoryNotFound, Usage, create_category,
+                                     delete_category, rename_category, usage)
 from app.importer.amounts import from_cents
 from app.deps import get_conn
 from app.tabs._params import Scope, scope
@@ -56,6 +56,10 @@ def _write(conn: sqlite3.Connection, fn):
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+
+
+def _usage(u: Usage) -> dict:
+    return {"transactions": u.transactions, "rules": u.rules, "overrides": u.overrides, "wallets": u.wallets}
 
 
 def _category(conn: sqlite3.Connection, category_id: int) -> dict:
@@ -150,12 +154,11 @@ def detail(category_id: int, conn: Conn, s: Annotated[Scope, Depends(scope)]):
     transactions = conn.execute(f"{ROW_SELECT} WHERE {where} ORDER BY t.op_date DESC, t.id DESC LIMIT ?",
                                 params + [DETAIL_TX_LIMIT]).fetchall()
     transactions_total = conn.execute(f"SELECT COUNT(*) {ROW_FROM} WHERE {where}", params).fetchone()[0]
-    used = usage(conn, category_id)
     return to_jsonable({
         "id": category_id, "name": name, "parent_id": parent_id, "kind": kind,
         "subcategories": conn.execute("SELECT COUNT(*) FROM categories WHERE parent_id = ?",
                                       (category_id,)).fetchone()[0],
-        "usage": {"transactions": used.transactions, "rules": used.rules, "overrides": used.overrides},
+        "usage": _usage(usage(conn, category_id)),
         "amount": from_cents(sum(per_month.values())),
         "children": children, "monthly": monthly,
         "transactions": [row_to_dict(r) for r in transactions],
@@ -179,7 +182,7 @@ def edit_category(category_id: int, body: RenameBody, conn: Conn):
 def remove_category(category_id: int, conn: Conn, move_to: int | None = None):
     """Supprime une catégorie ; ses usages vont vers `move_to` (obligatoire si elle est utilisée)."""
     moved = _write(conn, lambda: delete_category(conn, category_id, move_to))
-    return {"moved": {"transactions": moved.transactions, "rules": moved.rules, "overrides": moved.overrides}}
+    return {"moved": _usage(moved)}
 
 
 @router.post("/transactions/{tx_id}/category")

@@ -6,6 +6,7 @@ chaque portefeuille se fait hors de ce verrou ; l'écriture est une transaction 
 import logging
 import os
 import re
+import sqlite3
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,7 +18,7 @@ from app.sources.enablebanking.client import Transport, urllib_transport
 from app.sources.enablebanking.link import Runner
 from app.sources.solana import wallets
 from app.sources.solana.client import HeliusClient, HeliusError, RateLimited
-from app.sources.solana.holdings import NoEurRate, read_wallet
+from app.sources.solana.holdings import NoEurRate, WalletReading, read_wallet
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +50,31 @@ def _committed(fn):
         conn.commit()
         return result
     return run
+
+
+def record_result(write: Runner, wallet_id: int, taken_at: str, reading: WalletReading | None,
+                  error: str | None) -> bool | None:
+    """Enregistre le relevé d'un portefeuille (`reading`), sinon son erreur ; renvoie True si le relevé est enregistré,
+    None si le portefeuille a été supprimé pendant la lecture réseau.
+
+    Un relevé que SQLite refuse devient une erreur de ce portefeuille, sans arrêter les autres ; une panne de la base
+    elle-même (disque plein, verrou) remonte."""
+    def record(conn, r=reading, m=error):
+        if conn.execute("SELECT 1 FROM wallets WHERE id = ?", (wallet_id,)).fetchone() is None:
+            return None
+        if r is None:
+            wallets.record_error(conn, wallet_id, taken_at, m)
+            return False
+        wallets.record_reading(conn, wallet_id, taken_at, r)
+        return True
+    try:
+        return write(_committed(record))
+    except sqlite3.OperationalError:
+        raise
+    except Exception as exc:     # noqa: BLE001 — la connexion fermée sans validation a annulé l'écriture
+        log.error("relevé d'un portefeuille impossible à enregistrer (%s)", type(exc).__name__)
+        failure = f"relevé impossible à enregistrer ({type(exc).__name__})"
+    return write(_committed(lambda conn: record(conn, None, failure)))
 
 
 class KeyInvalid(ValueError):
@@ -179,22 +205,10 @@ class SolanaRuntime:
                 except Exception as exc:     # noqa: BLE001 — une réponse mal formée n'arrête pas les autres
                     error = f"réponse inattendue de Helius ({type(exc).__name__})"
                     log.error("lecture d'un portefeuille Solana impossible (%s)", type(exc).__name__)
-                taken_at = self._clock().isoformat()
-                def record(conn, i=target_id, r=reading, m=error):
-                    # portefeuille supprimé pendant la lecture réseau : rien à enregistrer
-                    if conn.execute("SELECT 1 FROM wallets WHERE id = ?", (i,)).fetchone() is None:
-                        return False
-                    if r is not None:
-                        wallets.record_reading(conn, i, taken_at, r)
-                    else:
-                        wallets.record_error(conn, i, taken_at, m)
-                    return True
-                if not self._write(_committed(record)):
-                    continue
-                if reading is not None:
-                    summary.refreshed += 1
-                else:
-                    summary.errors += 1
+                recorded = record_result(self._write, target_id, self._clock().isoformat(), reading, error)
+                if recorded is not None:
+                    summary.refreshed += recorded
+                    summary.errors += not recorded
             log.info("actualisation des portefeuilles Solana (%s) : %d relevé(s), %d erreur(s)", trigger,
                      summary.refreshed, summary.errors)
             return summary

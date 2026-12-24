@@ -363,3 +363,153 @@ def test_rename_api_only_account(env):
     assert client.post(f"/api/tabs/banque/accounts/{pdf_account['id']}/label", json={"label": "Autre"},
                        headers=H).status_code == 409
     assert client.post("/api/tabs/banque/accounts/999/label", json={"label": "Autre"}, headers=H).status_code == 404
+
+
+# --- Fermeture de la session côté banque ----------------------------------------------------------------------
+
+def _connected_env(client, fake):
+    client.post("/api/tabs/banque/session", json={"code": "c", "state": _connect(client, fake)}, headers=H)
+
+
+def _closures(fake, session="sess-1"):
+    return len(fake.calls("DELETE", f"/sessions/{session}"))
+
+
+def test_disconnect_confirmed_by_the_bank(env):
+    client, conn, fake = env
+    _connected_env(client, fake)
+    assert client.post("/api/tabs/banque/disconnect", headers=H).json() == {"ok": True, "unclosed": 0, "message": None}
+    client.app.state.bank.scheduled_tick()
+    assert _closures(fake) == 1
+
+
+@pytest.mark.parametrize("failure", [(503, {"message": "panne"}), (429, {"error": "RATE_LIMIT"}), "réseau", "bogue"])
+def test_unconfirmed_closure_is_reported_and_retried(env, failure):
+    from app.sources.enablebanking.client import EnableBankingError
+    client, conn, fake = env
+    _connected_env(client, fake)
+
+    def broken(_query):
+        raise EnableBankingError(0, "NETWORK", "injoignable") if failure == "réseau" else RuntimeError("boum")
+    fake.on("DELETE", "/sessions/sess-1", failure if isinstance(failure, tuple) else broken)
+    answer = client.post("/api/tabs/banque/links/1/disconnect", headers=H)
+    assert answer.status_code == 200 and answer.json()["ok"] is True
+    assert answer.json()["unclosed"] == 1 and "n'a pas été confirmée" in answer.json()["message"]
+    assert client.get("/api/tabs/banque/status").json()["links"] == []          # déconnectée ici, quoi qu'il arrive
+    runtime = client.app.state.bank
+    runtime.scheduled_tick()                                                    # toujours en panne
+    assert _closures(fake) == 2
+    fake.on("DELETE", "/sessions/sess-1", {"message": "OK"})
+    runtime.scheduled_tick()
+    runtime.scheduled_tick()
+    assert _closures(fake) == 3                                                 # confirmée : plus aucun essai
+    assert conn.execute("SELECT status, last_error FROM bank_links").fetchall() == [("revoked", None)]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_session_already_closed_is_not_retried(env, status):
+    client, _, fake = env
+    _connected_env(client, fake)
+    fake.on("DELETE", "/sessions/sess-1", (status, {"error": "SESSION_NOT_FOUND"}))
+    assert client.post("/api/tabs/banque/disconnect", headers=H).json()["unclosed"] == 0
+    client.app.state.bank.scheduled_tick()
+    assert _closures(fake) == 1
+
+
+def test_no_retry_once_the_consent_has_expired(env):
+    client, conn, fake = env
+    _connected_env(client, fake)
+    fake.on("DELETE", "/sessions/sess-1", (503, {}))
+    client.post("/api/tabs/banque/disconnect", headers=H)
+    conn.execute("UPDATE bank_links SET valid_until = '2025-01-01T00:00:00+00:00'")
+    conn.commit()
+    client.app.state.bank.scheduled_tick()
+    assert _closures(fake) == 1
+
+
+def test_one_failed_closure_does_not_stop_the_next_ones_nor_the_sync(env):
+    client, conn, fake = env
+    _connect_both(client, fake)
+
+    def broken(_query):
+        raise RuntimeError("boum")
+    fake.on("DELETE", "/sessions/sess-1", broken)
+    assert client.post("/api/tabs/banque/disconnect", headers=H).json()["unclosed"] == 1
+    assert _closures(fake) == _closures(fake, "sess-2") == 1
+    # la fermeture en attente ne gêne pas la synchro d'une autre connexion
+    conn.execute("UPDATE bank_links SET status = 'active' WHERE session_id = 'sess-2'")
+    conn.commit()
+    client.app.state.bank.scheduled_tick()
+    assert _closures(fake) == 2
+    assert conn.execute("SELECT trigger, errors FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone() == ("planifiée", 0)
+
+
+def test_disconnect_without_key_is_not_reported_as_closed(env):
+    """Clé de l'application retirée ou invalide : rien ne peut être fermé, l'utilisateur doit le savoir."""
+    client, _, fake = env
+    _connected_env(client, fake)
+    runtime = client.app.state.bank
+    key, runtime.client = runtime.client, None
+    assert client.post("/api/tabs/banque/disconnect", headers=H).json()["unclosed"] == 1
+    runtime.client = key
+    runtime.scheduled_tick()
+    assert _closures(fake) == 1
+
+
+def test_replaced_session_closure_is_retried(env):
+    """Renouvellement : l'ancienne session est fermée elle aussi, plus tard si la banque ne répond pas."""
+    client, conn, fake = env
+    _connected_env(client, fake)
+    fake.on("DELETE", "/sessions/sess-1", (502, {}))
+    fake.on("POST", "/sessions", {"session_id": "sess-9", "aspsp": {"name": "Crédit Mutuel", "country": "FR"},
+                                  "access": {"valid_until": "2099-01-01T00:00:00+00:00"},
+                                  "accounts": [{"uid": "u-cc", "account_id": {"iban": IBAN_CC}, "name": "Compte",
+                                                "currency": "EUR", "cash_account_type": "CACC",
+                                                "identification_hash": "H1"}]})
+    _connected_env(client, fake)
+    fake.on("DELETE", "/sessions/sess-1", {"message": "OK"})
+    client.app.state.bank.scheduled_tick()
+    client.app.state.bank.scheduled_tick()
+    assert _closures(fake) == 2
+    assert conn.execute("SELECT status, last_error FROM bank_links ORDER BY id").fetchall() == \
+        [("replaced", None), ("active", None)]
+
+
+# --- Changement de type : les totaux suivent aussitôt ----------------------------------------------------------
+
+def _totals(client):
+    found = client.get("/api/tabs/overview/summary?start=2025-03-01&end=2025-03-31").json()["totals"]
+    return found["expenses"], found["savings_net"]
+
+
+def test_changing_kind_updates_the_totals_at_once(env):
+    client, conn, fake = env
+    fake.on("GET", "/accounts/u-cc/transactions",
+            {"transactions": [booked("2025-03-05", "400.00", "VIR VERS COMPTE FICTIF")]})
+    _connect_both(client, fake)
+    fake.on("GET", "/accounts/u-bq/transactions",
+            {"transactions": [booked("2025-03-05", "400.00", "VIR DEPUIS COMPTE COURANT", "CRDT")]})
+    client.post("/api/tabs/banque/sync", headers=H)
+    conn.execute("DELETE FROM external_transactions WHERE transaction_id IN "
+                 "(SELECT id FROM transactions WHERE label = 'CB BQ')")
+    conn.execute("DELETE FROM transactions WHERE label = 'CB BQ'")
+    conn.commit()
+    livret = [a for a in _accounts(client) if a["api_only"] and a["account_kind"] == "checking"][0]
+    url = f"/api/tabs/banque/accounts/{livret['id']}/kind"
+    assert _totals(client) == ("400.00", "0.00")
+    assert client.post(url, json={"kind": "savings"}, headers=H).status_code == 200
+    assert _totals(client) == ("0.00", "400.00")
+    assert client.post(url, json={"kind": "checking"}, headers=H).status_code == 200
+    assert _totals(client) == ("400.00", "0.00")
+
+
+def test_same_kind_does_not_reclassify(env, monkeypatch):
+    from app.tabs import banque
+    client, _, fake = env
+    _connect_both(client, fake)
+    calls = []
+    monkeypatch.setattr(banque, "reclassify", calls.append)
+    account = [a for a in _accounts(client) if a["api_only"]][0]
+    url = f"/api/tabs/banque/accounts/{account['id']}/kind"
+    assert client.post(url, json={"kind": account["account_kind"]}, headers=H).status_code == 200 and calls == []
+    assert client.post(url, json={"kind": "savings"}, headers=H).status_code == 200 and len(calls) == 1

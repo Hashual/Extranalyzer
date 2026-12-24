@@ -149,7 +149,8 @@ def test_overview_recurring_over_three_months(env):
     conn.commit()
     s = get(client, "/overview/summary", start="2024-11-01", end="2025-01-31")
     assert s["recurring"] == [{"label_norm": "prlv abo theta", "avg_amount": "20.16",
-                               "months": ["2024-11", "2024-12", "2025-01"]}]
+                               "months": ["2024-11", "2024-12", "2025-01"],
+                               "current_amount": "20.49", "last_month": "2025-01"}]
 
 
 def test_overview_with_comparison_and_accounts(env):
@@ -303,7 +304,7 @@ def test_detail_reports_usage(env):
                  (cat["Transport/Train"],))
     conn.commit()
     d = get(client, f"/categories/{cat['Transport/Train']}", **JAN)
-    assert d["subcategories"] == 0 and d["usage"] == {"transactions": 1, "rules": 1, "overrides": 0}
+    assert d["subcategories"] == 0 and d["usage"] == {"transactions": 1, "rules": 1, "overrides": 0, "wallets": 0}
     assert get(client, f"/categories/{cat['Transport']}", **JAN)["subcategories"] == 4
 
 
@@ -340,7 +341,7 @@ def test_delete_moves_transactions_rules_and_overrides(env):
     r = client.delete(f"/api/tabs/categories/{cat['Transport/Train']}", params={"move_to": cat["Transport"]},
                       headers=H)
     assert r.status_code == 200, r.text
-    assert r.json() == {"moved": {"transactions": 1, "rules": 1, "overrides": 1}}
+    assert r.json() == {"moved": {"transactions": 1, "rules": 1, "overrides": 1, "wallets": 0}}
     assert conn.execute("SELECT 1 FROM categories WHERE id = ?", (cat["Transport/Train"],)).fetchone() is None
     assert conn.execute("SELECT category_id, manual, classified_by FROM transactions WHERE id = ?",
                         (ids["train"],)).fetchone() == (cat["Transport"], 1, "manual")
@@ -369,7 +370,8 @@ def test_delete_unused_category_forgets_its_suggestions(env):
                  "WHERE id = ?", (cat["Loisirs"], ids["unknown"]))
     conn.commit()
     r = client.delete(f"/api/tabs/categories/{cat['Loisirs']}", headers=H)
-    assert r.status_code == 200 and r.json()["moved"] == {"transactions": 0, "rules": 0, "overrides": 0}
+    assert r.status_code == 200
+    assert r.json()["moved"] == {"transactions": 0, "rules": 0, "overrides": 0, "wallets": 0}
     assert "Loisirs" not in _meta_names(client)
     assert conn.execute("SELECT suggested_category_id FROM transactions WHERE id = ?",
                         (ids["unknown"],)).fetchone() != (cat["Loisirs"],)

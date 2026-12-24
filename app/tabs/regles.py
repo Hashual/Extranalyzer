@@ -136,9 +136,13 @@ def preview(body: PreviewBody, conn: Conn):
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     rule = _Rule(0, pattern, body.match, body.direction, None, 0)
-    counts = Counter(label_norm for label_norm, amount_cents, account_id in conn.execute(
-        "SELECT label_norm, amount_cents, account_id FROM transactions WHERE mirror_of IS NULL")
-        if _matches(rule, label_norm, amount_cents, account_id))
+    counts = Counter()
+    # Une recherche par libellé et par sens (le montant pris dans chaque groupe n'a que son signe d'utile).
+    for label_norm, amount_cents, count in conn.execute(
+            "SELECT label_norm, amount_cents, COUNT(*) FROM transactions WHERE mirror_of IS NULL "
+            "GROUP BY label_norm, amount_cents > 0, amount_cents < 0"):
+        if _matches(rule, label_norm, amount_cents, 0):      # l'aperçu ne porte sur aucun compte en particulier
+            counts[label_norm] += count
     labels = sorted(counts, key=lambda label: (-counts[label], label))[:PREVIEW_LIMIT]
     return {"labels": labels, "total": len(counts), "tx_count": sum(counts.values())}
 

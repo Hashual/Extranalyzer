@@ -306,3 +306,85 @@ def test_savings_category_reuses_existing_child_with_same_folded_name(conn):
     existing = conn.execute("INSERT INTO categories(name, parent_id, kind) VALUES ('livret a.', 1, 'savings')"
                             ).lastrowid
     assert savings_category_for_account(conn, 10) == existing
+
+
+# --- libellés incompatibles, meilleure paire d'abord ---
+
+def test_card_or_cash_operation_never_takes_the_savings_leg(conn):
+    """Un retrait de même montant, plus ancien que le virement, ne lui prend pas sa jambe sur le livret."""
+    cash = add_tx(conn, 1, "2024-01-03", -5000, "RETRAIT DAB VILLE")
+    out = add_tx(conn, 1, "2024-01-05", -5000, "VIR LIVRET BLEU")
+    inn = add_tx(conn, 2, "2024-01-05", 5000, "VIR RECU")
+    assert pair_internal_transfers(conn) == 1
+    assert row(conn, inn)[0] == out
+    assert conn.execute("SELECT 1 FROM transactions WHERE mirror_of = ?", (cash,)).fetchone() is None
+
+
+@pytest.mark.parametrize("label", [
+    "PAIEMENT CB VILLE CHAUSSURES", "PAIEMENT PSC VILLE", "PAIEMENT MOB VILLE", "CB MARCHE", "RETRAIT DAB VILLE",
+    "DAB VILLE", "PRLV SEPA ASSUREUR", "PRELEVEMENT ASSUREUR", "PRÉLÈVEMENT ASSUREUR", "CHEQUE 12", "Chèque 12",
+    "F COTIS CARTE"])
+def test_incompatible_label_is_not_an_internal_transfer(conn, label):
+    add_tx(conn, 1, "2024-01-05", -5000, label)
+    add_tx(conn, 2, "2024-01-09", 5000, "VIR DE MAMIE")
+    assert pair_internal_transfers(conn) == 0
+
+
+@pytest.mark.parametrize("label", ["VIR LIVRET", "CBL SERVICES VIREMENT", "DABO TRANSFERT", "EPARGNE CHEQUE"])
+def test_compatible_label_is_still_paired(conn, label):
+    """Seul un mot entier en tête de libellé écarte une opération ; un libellé inconnu reste appariable."""
+    out = add_tx(conn, 1, "2024-01-05", -5000, label)
+    inn = add_tx(conn, 2, "2024-01-05", 5000, "RETRAIT")          # le libellé du livret ne compte pas
+    assert pair_internal_transfers(conn) == 1
+    assert row(conn, inn)[0] == out
+
+
+def test_closest_pair_wins_over_the_oldest_operation(conn):
+    """Libellés d'une autre banque, que rien n'écarte : la paire la plus proche passe quand même d'abord."""
+    other = add_tx(conn, 1, "2024-01-03", -5000, "ACHAT VILLE")
+    out = add_tx(conn, 1, "2024-01-05", -5000, "TRANSFERT")
+    inn = add_tx(conn, 2, "2024-01-05", 5000, "TRANSFERT RECU")
+    assert pair_internal_transfers(conn) == 1
+    assert row(conn, inn)[0] == out and row(conn, other)[0] is None
+
+
+@pytest.mark.parametrize("by", ["rule", "manual"])
+def test_source_classified_as_expense_is_paired_last(conn, by):
+    """Une dépense décidée par une règle ou à la main ne prend la jambe du livret que faute de mieux."""
+    spent = add_tx(conn, 1, "2024-01-05", -5000, "ACHAT VILLE")
+    conn.execute("UPDATE transactions SET category_id = 2, classified_by = ?, manual = ? WHERE id = ?",
+                 (by, int(by == "manual"), spent))
+    out = add_tx(conn, 1, "2024-01-07", -5000, "TRANSFERT")
+    inn = add_tx(conn, 2, "2024-01-05", 5000, "TRANSFERT RECU")
+    assert pair_internal_transfers(conn) == 1
+    assert row(conn, inn)[0] == out
+    conn.execute("UPDATE transactions SET mirror_of = NULL")
+    conn.execute("DELETE FROM transactions WHERE id = ?", (out,))
+    assert pair_internal_transfers(conn) == 1
+    assert row(conn, inn)[0] == spent
+
+
+def test_only_a_source_kept_out_of_savings_is_paired_last(conn):
+    """Un revenu décidé par une règle passe aussi en dernier ; un classement en épargne ne pénalise pas."""
+    conn.execute("INSERT INTO categories(id, name, kind) VALUES (3, 'Revenus', 'income')")
+    refund = add_tx(conn, 1, "2024-01-05", 5000, "TRANSFERT DE TIERS")
+    back = add_tx(conn, 1, "2024-01-07", 5000, "TRANSFERT")
+    taken = add_tx(conn, 2, "2024-01-05", -5000, "TRANSFERT EMIS")
+    other = add_tx(conn, 1, "2024-02-06", -7000, "TRANSFERT")
+    saved = add_tx(conn, 1, "2024-02-05", -7000, "TRANSFERT")
+    put = add_tx(conn, 2, "2024-02-05", 7000, "TRANSFERT RECU")
+    conn.execute("UPDATE transactions SET category_id = 3, classified_by = 'rule' WHERE id = ?", (refund,))
+    conn.execute("UPDATE transactions SET category_id = 1, classified_by = 'rule' WHERE id = ?", (saved,))
+    assert pair_internal_transfers(conn) == 2
+    assert row(conn, taken)[0] == back and row(conn, refund)[0] is None
+    assert row(conn, put)[0] == saved and row(conn, other)[0] is None
+
+
+def test_pairing_does_not_depend_on_a_model_guess(conn):
+    """Appariement > modèle : une dépense seulement devinée ne change pas l'ordre des paires."""
+    first = add_tx(conn, 1, "2024-01-05", -5000, "TRANSFERT")
+    conn.execute("UPDATE transactions SET category_id = 2, classified_by = 'model' WHERE id = ?", (first,))
+    add_tx(conn, 1, "2024-01-05", -5000, "TRANSFERT")
+    inn = add_tx(conn, 2, "2024-01-05", 5000, "TRANSFERT RECU")
+    assert pair_internal_transfers(conn) == 1
+    assert row(conn, inn)[0] == first

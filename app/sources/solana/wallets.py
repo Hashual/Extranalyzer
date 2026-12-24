@@ -14,6 +14,8 @@ from app.store.repo import fold
 _B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_INDEX = {c: i for i, c in enumerate(_B58)}
 ERROR_MAX = 200
+HISTORY_MAX = 90           # relevés renvoyés par portefeuille : un par jour après la purge, soit trois mois environ
+ERRORS_KEPT_DAYS = 30
 
 
 class WalletError(ValueError):
@@ -114,7 +116,24 @@ def record_reading(conn: sqlite3.Connection, wallet_id: int, taken_at: str, read
           None if p.price_eur is None else str(p.price_eur), p.price_source, p.value_eur_cents,
           p.stake_account, p.vote_account, p.stake_state) for p in reading.positions])
     conn.execute("UPDATE wallets SET last_sync_at = ?, last_error = NULL WHERE id = ?", (taken_at, wallet_id))
+    _purge(conn, wallet_id, taken_at)
     return snap
+
+
+def _purge(conn: sqlite3.Connection, wallet_id: int, taken_at: str) -> None:
+    """Supprime les relevés que plus rien ne lit : ceux des jours (UTC) passés autres que le dernier utilisable du jour,
+    seul retenu par les courbes (`app.analytics.holdings._Snapshots`), et les erreurs anciennes.
+
+    Le jour de `taken_at` n'est jamais touché. Un relevé sans total n'est pas utilisable : il ne fait supprimer aucun
+    autre. Les positions suivent en cascade. Pas de VACUUM, qui réécrirait toute la base sur la carte SD : des pages
+    restent à moitié vides, la base grossit d'un tiers moins vite (deux relevés par jour), pas de moitié."""
+    conn.execute(
+        "DELETE FROM wallet_snapshots WHERE id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER "
+        "(PARTITION BY substr(taken_at, 1, 10) ORDER BY taken_at DESC, id DESC) AS rank FROM wallet_snapshots "
+        "WHERE wallet_id = ? AND status = 'ok' AND total_eur_cents IS NOT NULL AND taken_at < substr(?, 1, 10)) "
+        "WHERE rank > 1)", (wallet_id, taken_at))
+    conn.execute("DELETE FROM wallet_snapshots WHERE wallet_id = ? AND status = 'error' AND taken_at < date(?, ?)",
+                 (wallet_id, taken_at, f"-{ERRORS_KEPT_DAYS} days"))
 
 
 def record_error(conn: sqlite3.Connection, wallet_id: int, taken_at: str, message: str) -> int:
@@ -178,12 +197,12 @@ def overview(conn: sqlite3.Connection) -> dict:
         positions, total_cents, unpriced = _positions(conn, snap[0], hidden, validators) if snap else ([], None, 0)
         history = [{"taken_at": t, "total_eur": from_cents(c)} for t, c in conn.execute(
             "SELECT taken_at, total_eur_cents FROM wallet_snapshots WHERE wallet_id = ? AND status = 'ok' "
-            "ORDER BY taken_at, id", (wid,)).fetchall()]
+            "AND total_eur_cents IS NOT NULL ORDER BY taken_at DESC, id DESC LIMIT ?", (wid, HISTORY_MAX)).fetchall()]
         wallets.append({"id": wid, "provider": provider, "label": label, "address": address, "category_id": cat_id,
                         "category_name": cat_name, "net_deposited": net, "deposits": deposits,
                         "withdrawals": withdrawals, "total_eur": None if total_cents is None else from_cents(total_cents),
                         "unpriced_count": unpriced, "last_sync_at": last_sync, "last_error": last_error,
-                        "positions": positions, "history": history})
+                        "positions": positions, "history": history[::-1]})
     last_refresh = conn.execute("SELECT MAX(taken_at) FROM wallet_snapshots WHERE status = 'ok'").fetchone()[0]
     return {"total_eur": sum((x["total_eur"] for x in wallets if x["total_eur"] is not None), Decimal(0)),
             "unread_count": sum(1 for x in wallets if x["total_eur"] is None),

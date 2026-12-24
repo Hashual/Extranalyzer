@@ -6,14 +6,13 @@ numéro de téléphone, un cookie ni le contenu d'une réponse ou d'une trame.
 """
 import base64
 import binascii
-import http.client
 import json
 import time
-import urllib.error
-import urllib.request
 import uuid
 from dataclasses import dataclass
 from typing import Callable, Literal, Protocol
+
+from app.sources.transport import TransportError, fetch
 
 # Constantes susceptibles de changer côté Trade Republic (à ajuster ici, nulle part ailleurs).
 BASE_URL = "https://api.traderepublic.com"
@@ -29,7 +28,7 @@ PREFERRED_VENUE = "LSX"
 
 LOGIN_TIMEOUT_S = 120      # attente de la confirmation de connexion sur le téléphone (au total)
 WAIT_CAP_S = 30            # attente de chaque réponse WebSocket
-HTTP_TIMEOUT_S = 30
+HTTP_TIMEOUT_S = 30        # lecture d'une réponse (quelques Ko) ; court : l'état ne s'affiche pas pendant une connexion
 SESSION_COOKIE = "tr_session"
 
 # Statuts d'un processus de connexion (valeurs en majuscules) vers l'état exposé ; à ajuster après essai réel.
@@ -62,13 +61,9 @@ class VersionRejected(TRError):
 
 
 def urllib_http(method: str, url: str, headers: dict[str, str], body: bytes | None) -> HttpResponse:
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_S) as response:   # certificat vérifié par défaut
-            return response.status, list(response.headers.items()), response.read()
-    except urllib.error.HTTPError as exc:
-        return exc.code, list(exc.headers.items()), exc.read()
-    except (urllib.error.URLError, http.client.HTTPException, OSError):
+        return fetch(method, url, headers, body, deadline_s=HTTP_TIMEOUT_S)
+    except TransportError:
         raise TRError(0, "NETWORK", "Trade Republic injoignable") from None
 
 

@@ -1,6 +1,8 @@
+import json
+
 import pytest
 
-from app.sources.enablebanking.client import EnableBankingError
+from app.sources.enablebanking.client import EnableBankingError, ResponseTooLarge
 from app.sources.solana.client import HeliusClient, HeliusError, RateLimited
 from tests.fakehelius import FakeHelius
 
@@ -122,3 +124,47 @@ def test_assets_truncated_after_max_pages():
         client(fake).assets_by_owner(OWNER)
     assert exc.value.code == "TRUNCATED" and "incomplète" in exc.value.message
     assert KEY not in str(exc.value)
+
+
+def test_assets_filtered_page_by_page():
+    """Des milliers de NFT de spam ne s'accumulent pas en mémoire ; la pagination compte pourtant les pages entières."""
+    def spam(start):
+        return {"items": [{"id": f"nft{start + i}", "interface": "V1_NFT"} for i in range(1000)]}
+    tokens = {"items": [{"id": f"jeton{i}", "interface": "FungibleToken"} for i in range(2)]}
+    fake = FakeHelius().on("getAssetsByOwner", spam(0), spam(1000), spam(2000), tokens)
+    items, _ = client(fake).assets_by_owner(OWNER, keep=lambda i: i.get("interface") == "FungibleToken")
+    assert [i["id"] for i in items] == ["jeton0", "jeton1"]
+    assert [c["params"]["page"] for c in fake.calls("getAssetsByOwner")] == [1, 2, 3, 4]
+
+
+def _limited_helius(total: int, largest_page: int):
+    """Faux Helius à `total` actifs, dont une page de plus de `largest_page` actifs dépasse la taille acceptée."""
+    fake, limits = FakeHelius(), []
+
+    def transport(method, url, headers, body):
+        params = json.loads(body)["params"]
+        number, limit = params["page"], params["limit"]
+        limits.append((number, limit))
+        count = max(0, min(limit, total - (number - 1) * limit))
+        if count > largest_page:
+            raise ResponseTooLarge(0, "NETWORK", f"Enable Banking injoignable (réponse trop volumineuse) {KEY}")
+        return fake.on("getAssetsByOwner", page(count, (number - 1) * limit, nativeBalance={"lamports": number}))(
+            method, url, headers, body)
+    return transport, limits
+
+
+def test_assets_too_large_pages_are_read_again_in_smaller_ones():
+    """Quelques centaines de NFT de spam aux métadonnées énormes ne rendent pas le portefeuille illisible."""
+    transport, limits = _limited_helius(total=1100, largest_page=300)
+    items, native = HeliusClient(KEY, transport=transport).assets_by_owner(OWNER)
+    assert [i["id"] for i in items] == [f"mint{n}" for n in range(1100)]        # ni manque ni doublon
+    assert native == {"lamports": 1}
+    assert limits == [(1, 1000), (1, 250), (2, 250), (3, 250), (4, 250), (5, 250)]
+
+
+def test_assets_always_too_large_is_an_explicit_error():
+    transport, limits = _limited_helius(total=1100, largest_page=0)
+    with pytest.raises(HeliusError) as exc:
+        HeliusClient(KEY, transport=transport).assets_by_owner(OWNER)
+    assert (exc.value.code, exc.value.message) == ("TOO_LARGE", "réponse de Helius trop volumineuse")
+    assert [limit for _, limit in limits] == [1000, 250, 50] and KEY not in str(exc.value)

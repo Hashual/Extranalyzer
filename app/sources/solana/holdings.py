@@ -6,7 +6,7 @@ une position sans prix reste sans valeur et est comptée dans `unpriced_count`.
 from dataclasses import dataclass
 from decimal import Decimal
 
-from app.importer.amounts import to_cents
+from app.sources.base import storable, value_cents
 from app.sources.solana.client import HeliusClient
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
@@ -40,7 +40,7 @@ class Position:
 class WalletReading:
     positions: list[Position]
     total_eur_cents: int  # somme des positions valorisées et non masquées
-    unpriced_count: int  # positions sans prix et non masquées
+    unpriced_count: int  # positions sans valeur (prix absent ou valeur démesurée) et non masquées
 
 
 def stake_state(activation_epoch: int, deactivation_epoch: int, epoch: int) -> str:
@@ -70,7 +70,7 @@ def _usd_price(asset: dict) -> Decimal | None:
 
 
 def _text(value) -> str | None:
-    return value if isinstance(value, str) and value else None
+    return storable(value) if isinstance(value, str) and value else None
 
 
 def _epoch(value) -> int:
@@ -99,7 +99,7 @@ def _priced(position: Position, price_usd: Decimal | None, eur_per_usd: Decimal)
         return position
     price_eur = price_usd * eur_per_usd
     return Position(**{**position.__dict__, "price_eur": price_eur, "price_source": "helius",
-                       "value_eur_cents": to_cents(position.amount * price_eur)})
+                       "value_eur_cents": value_cents(position.amount, price_eur)})
 
 
 def _token_position(item: dict, price_eur_rate: Decimal) -> Position | None:
@@ -118,8 +118,7 @@ def _token_position(item: dict, price_eur_rate: Decimal) -> Position | None:
 
 
 def read_wallet(client: HeliusClient, address: str, hidden_mints: frozenset[str] = frozenset()) -> WalletReading:
-    items, native = client.assets_by_owner(address)
-    fungibles = [i for i in items if i.get("interface") in FUNGIBLE_INTERFACES]
+    fungibles, native = client.assets_by_owner(address, keep=lambda i: i.get("interface") in FUNGIBLE_INTERFACES)
 
     eurc = next((i for i in fungibles if i.get("id") == EURC_MINT), None)
     eurc_usd = _usd_price(eurc) if eurc else None

@@ -7,6 +7,24 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
+MAX_CENTS = 10 ** 15      # borne d'une valeur en centimes : l'entier SQLite plafonne à 2^63
+
+
+def storable(text: str) -> str:
+    """Texte enregistrable : un emoji coupé en deux par la source n'est pas encodable en UTF-8 et ferait échouer
+    l'écriture ; le demi-caractère devient « ? »."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def value_cents(amount: Decimal, price: Decimal, rounding: str | None = None) -> int | None:
+    """Valeur d'une position en centimes ; None si elle est incalculable ou démesurée (jamais enregistrable en base).
+    `rounding` None : arrondi au pair, comme `to_cents`."""
+    try:
+        cents = (amount * price).scaleb(2).to_integral_value(rounding)
+        return int(cents) if abs(cents) < MAX_CENTS else None
+    except ArithmeticError:
+        return None
+
 
 @dataclass(frozen=True)
 class FetchedTransaction:

@@ -393,3 +393,33 @@ def test_epargne_merges_same_crypto_across_sources(tmp_path):
     assert cats[KNOWN_MINTS["USDC"]]["name"] == "USDC"
     by_asset = {s["name"]: s["value"] for s in d["allocation"]["by_asset"]}
     assert by_asset["SOL"] == cats["SOL"]["value"] and by_asset["ETH"] == 150_000
+
+
+# --- valeurs démesurées ----------------------------------------------------------------------------------------
+
+def test_oversized_balance_stays_unpriced(db_path, tmp_path):
+    fake = _kraken({"XXBT": "99999999999999999999", "ZEUR": "100"})
+    runtime = _runtime(db_path, fake, tmp_path / "kraken.key")
+    runtime.set_key(API_KEY, API_SECRET)
+    summary = runtime.refresh("manuelle")
+    assert (summary.refreshed, summary.errors) == (1, 0)
+    conn = connect(db_path)
+    wallet = w.overview(conn)["wallets"][0]
+    conn.close()
+    assert wallet["total_eur"] == Decimal("100.00") and wallet["unpriced_count"] == 1
+    btc = next(p for p in wallet["positions"] if p["symbol"] == "BTC")
+    assert btc["value_eur"] is None and btc["price_eur"] == Decimal("60000.0")
+
+
+def test_unstorable_reading_is_recorded_as_an_error(db_path, tmp_path, monkeypatch):
+    runtime = _runtime(db_path, _kraken(), tmp_path / "kraken.key")
+    runtime.set_key(API_KEY, API_SECRET)
+
+    def failing(*_):
+        raise OverflowError("Python int too large to convert to SQLite INTEGER")
+    monkeypatch.setattr(w, "record_reading", failing)
+    summary = runtime.refresh("manuelle")
+    assert (summary.refreshed, summary.errors) == (0, 1)
+    conn = connect(db_path)
+    assert "OverflowError" in conn.execute("SELECT last_error FROM wallets").fetchone()[0]
+    conn.close()

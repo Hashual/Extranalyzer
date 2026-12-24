@@ -1,3 +1,4 @@
+import calendar
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -9,10 +10,18 @@ class Period:
 
 
 def previous_period(p: Period) -> Period:
-    """Période de même durée (en jours) située juste avant `p`."""
-    days = (p.end - p.start).days + 1
+    """Période de même durée située juste avant `p` : en mois si elle est faite de mois entiers, sinon en jours.
+
+    Avril comparé aux 30 jours d'avant commencerait le 2 mars : un loyer débité le 1er passerait pour une hausse.
+    Bornée à l'an 1 ; une période qui y commence n'a pas de précédente et ne renvoie que ce premier jour."""
+    if p.start == date.min:
+        return Period(date.min, date.min)
     prev_end = p.start - timedelta(days=1)
-    return Period(prev_end - timedelta(days=days - 1), prev_end)
+    if p.start.day == 1 and p.end.day == calendar.monthrange(p.end.year, p.end.month)[1]:
+        first = p.start.year * 12 + p.start.month - 1               # mois comptés depuis l'an 0
+        first = max(2 * first - (p.end.year * 12 + p.end.month), 12)
+        return Period(date(first // 12, first % 12 + 1, 1), prev_end)
+    return Period(date.fromordinal(max(2 * p.start.toordinal() - p.end.toordinal() - 1, 1)), prev_end)
 
 
 def month_keys(p: Period) -> list[str]:

@@ -407,9 +407,13 @@ def connect(path: Path, *, check_same_thread: bool = True) -> sqlite3.Connection
 
 
 def transactional(fn: Callable[[sqlite3.Connection], T]) -> Callable[[sqlite3.Connection], T]:
-    """Enveloppe `fn` (qui ne valide pas) dans une transaction : validée si elle réussit, annulée sinon."""
+    """Enveloppe `fn` (qui ne valide pas) dans une transaction : validée si elle réussit, annulée sinon.
+
+    IMMEDIATE : le verrou d'écriture s'attend dès l'ouverture. Une transaction qui lit d'abord et n'écrit
+    qu'ensuite échouerait aussitôt (« database is locked ») si une autre écrit entre-temps, sans aucune attente.
+    """
     def run(conn: sqlite3.Connection) -> T:
-        conn.execute("BEGIN")
+        conn.execute("BEGIN IMMEDIATE")
         try:
             result = fn(conn)
             conn.commit()

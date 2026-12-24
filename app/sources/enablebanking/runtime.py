@@ -12,7 +12,8 @@ from app.config import BankSettings
 from app.importer.service import OnNewTransactions
 from app.sources.enablebanking.client import Client, EnableBankingError, Transport, urllib_transport
 from app.sources.enablebanking.link import (Runner, SyncSummary, check_country, complete_connection, consume_state,
-                                            list_aspsps, revoke, start_connection, sync)
+                                            list_aspsps, mark_closure, revoke, start_connection, sync,
+                                            unclosed_sessions)
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,12 @@ def _committed(fn):
         conn.commit()
         return result
     return run
+
+
+def _already_closed(exc: EnableBankingError) -> bool:
+    """La demande de fermeture est arrivée : réponse 2xx illisible, ou refus (401, 403, 404…) d'une session qui
+    n'existe plus. Une panne du réseau, une limite (429) ou une erreur 5xx laissent au contraire l'accès ouvert."""
+    return 200 <= exc.status < 300 or (400 <= exc.status < 500 and exc.status != 429)
 
 
 class BankRuntime:
@@ -108,23 +115,41 @@ class BankRuntime:
         finally:
             self._sync_lock.release()
 
-    def disconnect(self, link_id: int | None = None) -> None:
-        """Déconnecte une banque (`link_id`) ou toutes."""
-        sessions = self._write(_committed(lambda conn: revoke(conn, link_id)))
-        if self.client is not None:
-            self._close_sessions(sessions)
+    def disconnect(self, link_id: int | None = None) -> int:
+        """Déconnecte une banque (`link_id`) ou toutes ; renvoie le nombre d'accès dont la fermeture n'a pas été
+        confirmée par Enable Banking (ils restent ouverts jusqu'à leur échéance, faute de nouvel essai)."""
+        return self._close_sessions(self._write(_committed(lambda conn: revoke(conn, link_id))))
 
-    def _close_sessions(self, sessions: list[str]) -> None:
+    def _close_sessions(self, sessions: list[str]) -> int:
+        """Ferme des sessions côté Enable Banking, chacune indépendamment. Une fermeture non confirmée est retentée
+        à chaque synchro planifiée jusqu'à l'échéance du consentement."""
+        unclosed = 0
         for session_id in sessions:
+            closed = True
             try:
                 self._client().delete_session(session_id)
-            except EnableBankingError as exc:      # session déjà close côté banque : sans conséquence
-                log.info("fermeture d'une ancienne session refusée (%s)", exc.code)
+            except EnableBankingError as exc:
+                closed = _already_closed(exc)
+                log.info("fermeture d'une session bancaire : %s (%s)", "déjà close" if closed else "à refaire",
+                         exc.code)
+            except Exception as exc:     # noqa: BLE001 — la session suivante doit être fermée elle aussi
+                closed = False
+                log.warning("fermeture d'une session bancaire : à refaire (%s)", type(exc).__name__)
+            self._write(_committed(lambda conn, i=session_id, c=closed: mark_closure(conn, i, c)))
+            unclosed += not closed
+        return unclosed
+
+    def _retry_closures(self) -> None:
+        self._close_sessions(self._read(lambda conn: unclosed_sessions(conn, self._clock())))
 
     def scheduled_tick(self) -> None:
         """Un tour de la synchro planifiée ; n'échoue jamais (le thread continue)."""
         if not self.configured:
             return
+        try:
+            self._retry_closures()
+        except Exception as exc:     # noqa: BLE001 — la synchro n'en dépend pas
+            log.error("échec de la fermeture d'anciennes sessions bancaires (%s)", type(exc).__name__)
         try:
             self.sync("planifiée")
         except SyncBusy:

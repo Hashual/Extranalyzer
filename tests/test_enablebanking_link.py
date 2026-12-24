@@ -200,9 +200,10 @@ def test_resync_window_overlaps_and_adds_nothing_twice(conn):
 
 def test_lookback_window_after_long_history(conn):
     _connected(conn, _account("u-cc", IBAN_CC))
-    _run(conn, _client(_bank_for("u-cc", [booked("2025-04-20", "1.00", "CB")])))
+    later = NOW + timedelta(days=45)
+    _run(conn, _client(_bank_for("u-cc", [booked("2025-04-20", "1.00", "CB")])), now=later)
     bank = _bank_for("u-cc", [])
-    _run(conn, _client(bank))
+    _run(conn, _client(bank), now=later)
     assert bank.calls("GET", "/accounts/u-cc/transactions")[0]["query"]["date_from"] == "2025-04-10"
 
 
@@ -546,3 +547,192 @@ def test_sync_one_link_only(conn):
     summary = sync(lambda fn: fn(conn), lambda fn: fn(conn), _client(bank), "manuelle", Recorder(), lambda: NOW,
                    link_id=2)
     assert summary.added == 1 and not bank.calls("GET", "/accounts/u-cc/transactions")
+
+
+# --- Robustesse de la synchro ---------------------------------------------------------------------------------
+
+def _serving(bank, uid, transactions):
+    """Comme la vraie API : seules les opérations à partir de `date_from` sont renvoyées."""
+    def answer(query):
+        return 200, {"transactions": [t for t in transactions if t["booking_date"] >= query.get("date_from", "")]}
+    return bank.on("GET", f"/accounts/{uid}/transactions", answer).on("GET", f"/accounts/{uid}/balances",
+                                                                      {"balances": []})
+
+
+@pytest.mark.parametrize("future", ["2025-03-31", "2025-04-30", "2099-12-31"])
+def test_future_dated_operation_does_not_hide_the_next_ones(conn, future):
+    """Débit différé ou date erronée : la fenêtre suit les opérations déjà passées, pas la plus lointaine."""
+    _connected(conn, _account("u-cc", IBAN_CC))
+    ops = [booked("2025-03-05", "5.00", "CB AVANT"), booked(future, "9.00", "CARTE DIFFEREE")]
+    for day in range(40):
+        moment = NOW + timedelta(days=day)
+        ops.append(booked(moment.date().isoformat(), "1.00", "CB DU JOUR"))
+        assert _run(conn, _client(_serving(FakeBank(), "u-cc", ops)), now=moment).errors == 0
+    assert len(_ops(conn)) == len(ops) == 42                # aucune perdue, aucune en double
+
+
+def test_future_dated_operation_already_stored_is_caught_up(conn):
+    """Une base déjà bloquée par une date de 2099 se rattrape à la synchro suivante."""
+    _connected(conn, _account("u-cc", IBAN_CC))
+    _run(conn, _client(_serving(FakeBank(), "u-cc", [booked("2099-12-31", "9.00", "DATE ERRONEE")])))
+    ops = [booked("2099-12-31", "9.00", "DATE ERRONEE"), booked("2025-03-12", "1.00", "CB OUBLIEE")]
+    summary = _run(conn, _client(_serving(FakeBank(), "u-cc", ops)), now=NOW + timedelta(days=20))
+    assert summary.added == 1 and len(_ops(conn)) == 2
+
+
+def _two_banks(conn):
+    """Compte bancaire 1 (Crédit Mutuel) et 2 (Banque Fictive), chacun sur sa connexion."""
+    _connected(conn, _account("u-cc", IBAN_CC))
+    complete_connection(conn, _client(FakeBank()), _other_session(_account("u-o", IBAN_OTHER)), NOW)
+    conn.commit()
+
+
+HALF_EMOJI = chr(0xD83D)      # emoji coupé en deux par la banque : inencodable en UTF-8
+
+
+@pytest.mark.parametrize("poison, label", [
+    (booked("2025-03-04", "2.00", "CB FLEURS " + HALF_EMOJI), "CB FLEURS ?"),
+    (booked("2025-03-04", "2.00", "CB FLEURS", creditor={"name": "Fleuriste " + HALF_EMOJI}), "CB FLEURS")])
+def test_broken_emoji_does_not_stop_the_sync(conn, poison, label):
+    _two_banks(conn)
+    bank = _serving(FakeBank(), "u-cc", [poison, booked("2025-03-05", "3.00", "CB SAINE")])
+    _serving(bank, "u-o", [booked("2025-03-05", "4.00", "CB AUTRE BANQUE")])
+    summary = _run(conn, _client(bank))
+    assert (summary.added, summary.errors) == (3, 0)
+    assert label in {row[3] for row in _ops(conn)}
+    assert _run(conn, _client(bank)).added == 0             # identité stable d'une synchro à l'autre
+
+
+@pytest.mark.parametrize("amount", ["1E+30", "99999999999999999999.00", "1000000000000", "1E+40000"])
+def test_absurd_amount_is_rejected_alone(conn, amount):
+    _two_banks(conn)
+    bank = _serving(FakeBank(), "u-cc", [booked("2025-03-04", amount, "CB ABSURDE"),
+                                         booked("2025-03-05", "3.00", "CB SAINE")])
+    bank.on("GET", "/accounts/u-cc/balances", {"balances": [
+        {"balance_type": "CLBD", "balance_amount": {"amount": amount, "currency": "EUR"},
+         "reference_date": "2025-03-09"}]})
+    _serving(bank, "u-o", [booked("2025-03-05", "4.00", "CB AUTRE BANQUE")])
+    summary = _run(conn, _client(bank))
+    assert (summary.added, summary.errors) == (2, 1) and "inutilisable" in summary.message
+    assert [row[3] for row in _ops(conn)] == ["CB SAINE", "CB AUTRE BANQUE"]
+    assert conn.execute("SELECT balance_cents FROM external_accounts WHERE id = 1").fetchone() == (None,)
+
+
+def test_unstorable_account_is_isolated(conn, monkeypatch):
+    """Écriture impossible pour un compte : lui seul est annulé et en erreur, les autres sont importés."""
+    from app.sources.enablebanking import link as link_module
+    _two_banks(conn)
+    bank = _serving(FakeBank(), "u-cc", [booked("2025-03-05", "3.00", "CB MAUDITE")])
+    _serving(bank, "u-o", [booked("2025-03-05", "4.00", "CB AUTRE BANQUE")])
+    store = link_module.store_fetch
+
+    def failing(c, source, fetch):
+        result = store(c, source, fetch)
+        if fetch.external_id == 1:
+            raise OverflowError("Python int too large to convert to SQLite INTEGER")
+        return result
+    monkeypatch.setattr(link_module, "store_fetch", failing)
+    rec = Recorder()
+    summary = _run(conn, _client(bank), rec)
+    assert (summary.added, summary.errors, summary.message) == (1, 1, "réponse inattendue (OverflowError)")
+    assert [row[3] for row in _ops(conn)] == ["CB AUTRE BANQUE"]
+    assert rec.calls == [[conn.execute("SELECT id FROM transactions").fetchone()[0]]]
+    assert conn.execute("SELECT last_error, last_sync_at IS NULL FROM external_accounts ORDER BY id").fetchall() == \
+        [("réponse inattendue (OverflowError)", 1), (None, 0)]
+    assert bank_status(conn, NOW)["status"] == "error"
+    monkeypatch.setattr(link_module, "store_fetch", store)
+    assert _run(conn, _client(bank)).added == 1             # rattrapé dès que l'écriture redevient possible
+    assert conn.execute("SELECT last_error FROM external_accounts WHERE id = 1").fetchone() == (None,)
+
+
+def test_database_failure_still_cancels_everything(conn, monkeypatch):
+    """Disque plein ou base verrouillée : ce n'est pas la faute d'un compte, rien n'est écrit."""
+    import sqlite3
+    from app.sources.enablebanking import link as link_module
+    _two_banks(conn)
+    bank = _serving(_serving(FakeBank(), "u-cc", [booked("2025-03-05", "3.00", "CB")]), "u-o", [])
+
+    def full(*_):
+        raise sqlite3.OperationalError("database or disk is full")
+    monkeypatch.setattr(link_module, "balance_gap", full)
+    with pytest.raises(sqlite3.OperationalError):
+        _run(conn, _client(bank))
+    assert _ops(conn) == [] and conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0] == 0
+
+
+def _during_sync(conn, uid, transactions, action):
+    """Faux serveur pendant l'appel duquel l'utilisateur fait `action` dans l'interface."""
+    bank = FakeBank().on("GET", f"/accounts/{uid}/balances", {"balances": []})
+
+    def answer(query):
+        action()
+        conn.commit()
+        return 200, {"transactions": transactions}
+    return bank.on("GET", f"/accounts/{uid}/transactions", answer)
+
+
+def test_account_reattached_during_sync(conn):
+    """Les opérations n'entrent ni dans l'ancien compte, ni deux fois : la synchro suivante les met dans le nouveau."""
+    _connected(conn, _account("u-cc", IBAN_CC))
+    ops = [booked("2025-03-03", "5.00", "CB")]
+    summary = _run(conn, _client(_during_sync(conn, "u-cc", ops, lambda: attach(conn, 1, 2))))
+    assert summary.added == 0 and _ops(conn) == [] and "rattachement" in summary.message
+    assert conn.execute("SELECT last_sync_at FROM external_accounts").fetchone() == (None,)
+    bank = _bank_for("u-cc", ops)
+    assert _run(conn, _client(bank)).added == 1
+    assert bank.calls("GET", "/accounts/u-cc/transactions")[0]["query"]["strategy"] == "longest"
+    assert [row[0] for row in _ops(conn)] == [2]
+
+
+@pytest.mark.parametrize("action", ["ignorer", "déconnecter", "supprimer"])
+def test_account_dropped_during_sync(conn, action):
+    _connected(conn, _account("u-cc", IBAN_CC))
+    actions = {"ignorer": lambda: attach(conn, 1, None, ignore=True), "déconnecter": lambda: revoke(conn),
+               "supprimer": lambda: conn.execute("DELETE FROM external_accounts")}
+    summary = _run(conn, _client(_during_sync(conn, "u-cc", [booked("2025-03-03", "5.00", "CB")], actions[action])))
+    assert (summary.added, summary.errors) == (0, 0) and _ops(conn) == []
+
+
+def test_error_of_an_account_ignored_during_sync_is_dropped(conn):
+    _connected(conn, _account("u-cc", IBAN_CC))
+
+    def answer(query):
+        attach(conn, 1, None, ignore=True)
+        conn.commit()
+        return 500, {"message": "panne"}
+    summary = _run(conn, _client(FakeBank().on("GET", "/accounts/u-cc/transactions", answer)))
+    assert summary.errors == 0
+    assert conn.execute("SELECT last_error FROM external_accounts").fetchone() == (None,)
+
+
+def test_link_renewed_during_sync_keeps_the_operations(conn):
+    _connected(conn, _account("u-cc", IBAN_CC))
+    renewed = _session(_account("u-cc-2", IBAN_CC), session_id="sess-2")
+    bank = _during_sync(conn, "u-cc", [booked("2025-03-03", "5.00", "CB")],
+                        lambda: complete_connection(conn, _client(FakeBank()), renewed, NOW))
+    assert _run(conn, _client(bank)).added == 1
+    assert [status for _, _, status in _links(conn)] == ["replaced", "active"]
+
+
+def test_broken_emoji_in_names_does_not_block_the_connection(conn):
+    """Nom coupé au milieu d'un emoji : l'enregistrement échouait, la session restait ouverte côté banque."""
+    session = {**_session(_account("u-o", IBAN_OTHER, name="Vacances " + HALF_EMOJI)),
+               "aspsp": {"name": "Banque " + HALF_EMOJI, "country": "FR"}}
+    complete_connection(conn, _client(FakeBank()), session, NOW)
+    conn.commit()
+    assert conn.execute("SELECT name FROM external_accounts").fetchall() == [("Vacances ?",)]
+    assert conn.execute("SELECT aspsp_name FROM bank_links").fetchall() == [("Banque ?",)]
+    assert conn.execute("SELECT 1 FROM accounts WHERE label = 'Vacances ?'").fetchone() is not None
+
+
+def test_empty_date_does_not_block_the_next_syncs(conn):
+    """« 0001-01-01 », date vide de certaines API : dix jours avant elle, aucune date n'existe. Le calcul de la fenêtre
+    échouait hors de tout filet et plus aucune banque n'était synchronisée."""
+    complete_connection(conn, _client(FakeBank()), _other_session(_account("u-o", IBAN_OTHER)), NOW)
+    _connected(conn, _account("u-cc", IBAN_CC))
+    bank = _serving(FakeBank(), "u-o", [booked("0001-01-01", "2.00", "SANS DATE")])
+    _run(conn, _client(_serving(bank, "u-cc", [])))
+    _serving(bank, "u-o", [booked("0001-01-01", "2.00", "SANS DATE"), booked("2025-03-05", "3.00", "CB")])
+    _serving(bank, "u-cc", [booked("2025-03-05", "4.00", "CB")])
+    summary = _run(conn, _client(bank))
+    assert (summary.added, summary.errors) == (2, 0)

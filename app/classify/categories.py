@@ -5,9 +5,12 @@ Hiérarchie à deux niveaux : une sous-catégorie se crée sous une racine et h�
 
 Suppression (choix le plus sûr : rien n'est jamais perdu ni laissé orphelin) :
 - une catégorie qui a des sous-catégories est refusée tant qu'elle en a ;
-- une catégorie utilisée (opérations, règles ou reclassements manuels) n'est supprimée que si l'appelant désigne
-  une catégorie de destination du même `kind` : tout y est déplacé (les reclassements manuels restent manuels),
-  puis la chaîne de classement repasse. Sans destination, la suppression est refusée avec le détail des usages ;
+- une catégorie utilisée (opérations, règles, reclassements manuels ou portefeuille) n'est supprimée que si
+  l'appelant désigne une catégorie de destination du même `kind` : tout y est déplacé (les reclassements manuels
+  restent manuels), puis la chaîne de classement repasse. Sans destination, la suppression est refusée avec le
+  détail des usages ;
+- le « versé » d'un portefeuille se lit sur sa catégorie d'épargne : elle ne peut pas rejoindre celle d'un autre
+  portefeuille, chaque versement serait compté deux fois ;
 - une catégorie inutilisée se supprime directement (ses éventuelles suggestions sont oubliées puis recalculées).
 
 Une catégorie du seed supprimée ou renommée est mémorisée pour que le seed ne la recrée pas au démarrage
@@ -19,12 +22,15 @@ import sqlite3
 import unicodedata
 from dataclasses import dataclass
 
+from app.analytics.totals import INTERNAL_TRANSFERS, UNCLASSIFIED
 from app.classify.pipeline import reclassify
 from app.classify.seed import dismiss_seed_category, restore_seed_category
 from app.store.repo import fold
 
 KINDS = ("expense", "income", "savings")
 NAME_MAX = 60
+# Lignes sans catégorie que les analyses affichent parmi les racines : une racine homonyme serait confondue avec elles.
+_RESERVED = {fold(UNCLASSIFIED), fold(INTERNAL_TRANSFERS)}
 
 
 class CategoryNotFound(LookupError):
@@ -40,10 +46,11 @@ class Usage:
     transactions: int      # opérations non miroir classées dans la catégorie
     rules: int
     overrides: int         # reclassements manuels mémorisés (manual_overrides)
+    wallets: int = 0       # portefeuilles dont c'est la catégorie d'épargne
 
     @property
     def any(self) -> bool:
-        return bool(self.transactions or self.rules or self.overrides)
+        return bool(self.transactions or self.rules or self.overrides or self.wallets)
 
 
 def _plural(n: int, word: str, plural: str | None = None) -> str:
@@ -76,7 +83,10 @@ def _name_of(conn: sqlite3.Connection, category_id: int | None) -> str | None:
 
 
 def _check_unique(conn: sqlite3.Connection, name: str, parent_id: int | None, exclude: int | None = None) -> None:
-    """Pas deux catégories sœurs de même nom, à la casse et aux accents près (« Sante » / « Santé »)."""
+    """Pas deux catégories sœurs de même nom, à la casse et aux accents près (« Sante » / « Santé »), ni de racine
+    au nom d'une ligne sans catégorie."""
+    if parent_id is None and fold(name) in _RESERVED:
+        raise CategoryConflict(f"« {name} » est un nom réservé : choisissez-en un autre")
     for other_id, other in conn.execute("SELECT id, name FROM categories WHERE parent_id IS ?", (parent_id,)):
         if other_id != exclude and fold(other) == fold(name):
             where = f"sous « {_name_of(conn, parent_id)} »" if parent_id is not None else "parmi les racines"
@@ -122,12 +132,15 @@ def usage(conn: sqlite3.Connection, category_id: int) -> Usage:
     one = lambda sql: conn.execute(sql, (category_id,)).fetchone()[0]   # noqa: E731
     return Usage(one("SELECT COUNT(*) FROM transactions WHERE category_id = ? AND mirror_of IS NULL"),
                  one("SELECT COUNT(*) FROM rules WHERE category_id = ?"),
-                 one("SELECT COUNT(*) FROM manual_overrides WHERE category_id = ?"))
+                 one("SELECT COUNT(*) FROM manual_overrides WHERE category_id = ?"),
+                 one("SELECT COUNT(*) FROM wallets WHERE savings_category_id = ?"))
 
 
 def describe(u: Usage) -> str:
     parts = [_plural(u.transactions, "opération"), _plural(u.rules, "règle"),
              _plural(u.overrides, "reclassement manuel", "reclassements manuels")]
+    if u.wallets:
+        parts.append(_plural(u.wallets, "portefeuille"))
     return ", ".join(parts[:-1]) + " et " + parts[-1]
 
 
@@ -145,12 +158,18 @@ def delete_category(conn: sqlite3.Connection, category_id: int, move_to: int | N
         target_name, _, target_kind = _get(conn, move_to)
         if target_kind != kind:
             raise ValueError(f"« {target_name} » n'est pas du même type que « {name} »")
+        if used.wallets and usage(conn, move_to).wallets:
+            raise CategoryConflict(f"« {target_name} » est déjà la catégorie d'un autre portefeuille, les versements "
+                                   "seraient comptés deux fois : choisissez une autre destination")
     elif used.any:
         raise CategoryConflict(f"« {name} » est utilisée ({describe(used)}) : choisissez une catégorie "
                                "vers laquelle les déplacer")
     if move_to is not None:
         for table in ("transactions", "rules", "manual_overrides"):
             conn.execute(f"UPDATE {table} SET category_id = ? WHERE category_id = ?", (move_to, category_id))
+        # sans quoi ON DELETE SET NULL détache le portefeuille : « versé » inconnu, sans moyen de le relier
+        conn.execute("UPDATE wallets SET savings_category_id = ? WHERE savings_category_id = ?",
+                     (move_to, category_id))
     conn.execute("UPDATE transactions SET suggested_category_id = NULL, suggestion_reason = NULL, "
                  "suggestion_support = NULL, confidence = CASE WHEN classified_by IS NULL THEN NULL "
                  "ELSE confidence END WHERE suggested_category_id = ?", (category_id,))

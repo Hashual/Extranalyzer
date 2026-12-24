@@ -197,3 +197,68 @@ def test_label_follows_category_name_rules(conn):
     for bad in ("Mon" + chr(0) + "Ledger", "a" + chr(0x200b) + "b", "x" * 61, "   "):
         with pytest.raises(w.WalletError):
             w.rename_wallet(conn, wid, bad)
+
+
+# --- purge des relevés -----------------------------------------------------------------------------------------
+
+def _snapshots(conn, wid):
+    return [t for (t,) in conn.execute("SELECT taken_at FROM wallet_snapshots WHERE wallet_id = ? ORDER BY taken_at",
+                                       (wid,))]
+
+
+def _at(day, hour):
+    return f"2026-01-{day:02d}T{hour:02d}:00:00+00:00"
+
+
+def test_past_days_keep_only_their_last_reading(conn):
+    from datetime import date
+
+    from app.analytics.holdings import series, wallet_value
+    a, b = w.add_wallet(conn, "A", ADDR, "t"), w.add_wallet(conn, "B", ADDR2, "t")
+    for day in (2, 3):
+        for hour, cents in ((8, 1000), (12, 2000), (20, 3000 + day)):
+            w.record_reading(conn, a, _at(day, hour), _reading(cents))
+            w.record_reading(conn, b, _at(day, hour), _reading(cents))
+    # le jour en cours (le 3) n'est pas touché ; la veille ne garde que son dernier relevé
+    assert _snapshots(conn, a) == [_at(2, 20), _at(3, 8), _at(3, 12), _at(3, 20)]
+    before = series(conn, date(2026, 1, 1), date(2026, 1, 4)), w.overview(conn)
+    w.record_error(conn, b, _at(4, 8), "panne")              # une erreur ne déclenche pas la purge
+    w.record_reading(conn, a, _at(4, 8), _reading(9000))
+    assert _snapshots(conn, a) == [_at(2, 20), _at(3, 20), _at(4, 8)]
+    assert _snapshots(conn, b) == [_at(2, 20), _at(3, 8), _at(3, 12), _at(3, 20), _at(4, 8)]
+    assert [wallet_value(conn, a, date(2026, 1, d)) for d in (1, 2, 3, 4)] == [None, 18002, 18003, 24000]
+    assert series(conn, date(2026, 1, 1), date(2026, 1, 3)) == before[0][:3]
+    orphans = conn.execute("SELECT COUNT(*) FROM wallet_positions WHERE snapshot_id NOT IN "
+                           "(SELECT id FROM wallet_snapshots)").fetchone()[0]
+    assert orphans == 0 and len(w.overview(conn)["wallets"][0]["positions"]) == 3
+
+
+def test_purge_keeps_the_last_usable_reading(conn):
+    """Un relevé sans total ne sert à aucune courbe : il ne fait jamais supprimer le dernier relevé utilisable."""
+    wid = w.add_wallet(conn, "A", ADDR, "t")
+    w.record_reading(conn, wid, _at(2, 8), _reading())
+    conn.execute("INSERT INTO wallet_snapshots(wallet_id, taken_at, status, total_eur_cents) VALUES (?, ?, 'ok', NULL)",
+                 (wid, _at(2, 20)))
+    w.record_reading(conn, wid, _at(3, 8), _reading())
+    assert _at(2, 8) in _snapshots(conn, wid)
+
+
+def test_old_errors_are_purged(conn):
+    wid = w.add_wallet(conn, "A", ADDR, "t")
+    w.record_error(conn, wid, "2025-11-30T08:00:00+00:00", "vieille panne")
+    w.record_error(conn, wid, "2025-12-20T08:00:00+00:00", "panne récente")
+    w.record_reading(conn, wid, _at(5, 8), _reading())
+    assert _snapshots(conn, wid) == ["2025-12-20T08:00:00+00:00", _at(5, 8)]
+
+
+def test_history_is_bounded(conn):
+    """Tous les relevés de plusieurs années n'ont rien à faire dans la réponse de l'onglet Connexions."""
+    wid = w.add_wallet(conn, "A", ADDR, "t")
+    conn.executemany("INSERT INTO wallet_snapshots(wallet_id, taken_at, status, total_eur_cents) "
+                     "VALUES (?, ?, 'ok', ?)",
+                     [(wid, f"2025-{m:02d}-{d:02d}T08:00:00+00:00", m * 100 + d) for m in range(1, 13)
+                      for d in range(1, 29)])
+    history = w.overview(conn)["wallets"][0]["history"]
+    assert len(history) == w.HISTORY_MAX
+    assert history[-1] == {"taken_at": "2025-12-28T08:00:00+00:00", "total_eur": Decimal("12.28")}
+    assert [h["taken_at"] for h in history] == sorted(h["taken_at"] for h in history)

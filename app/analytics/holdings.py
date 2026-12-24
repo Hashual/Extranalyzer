@@ -9,15 +9,21 @@ from itertools import accumulate
 
 from app.analytics.periods import Period
 from app.classify.savings_target import savings_category_for_account
-from app.importer.amounts import to_cents
 from app.sources.solana.holdings import SOL_MINT
-from app.sources.solana.wallets import _net_deposited, hidden_mints
+from app.sources.solana.wallets import hidden_mints
 
 MAX_DAILY_POINTS = 400
 ASSET_SLICES = 6            # au-delà : les plus petites parts regroupées en « Autres »
 _END_OF_DAY = "T23:59:59.999999+00:00"
 MARKET_PROVIDERS = frozenset({"traderepublic"})     # portefeuilles « Bourse » ; tous les autres sont de la crypto
 MARKET_SLICE = "Bourse"                             # part unique de la Bourse dans la répartition par actif
+
+
+def _unsynced_livrets(conn: sqlite3.Connection) -> list[int]:
+    """Comptes d'épargne qu'aucune synchro bancaire ne suit."""
+    return [i for (i,) in conn.execute(
+        "SELECT a.id FROM accounts a WHERE a.kind = 'savings' AND NOT EXISTS "
+        "(SELECT 1 FROM external_accounts e WHERE e.account_id = a.id AND e.ignored = 0) ORDER BY a.id")]
 
 
 class _Ledger:
@@ -31,7 +37,8 @@ class _Ledger:
       (solde − opérations postérieures au jour).
     - **Livret non synchronisé** (aucun compte Enable Banking rattaché) : les virements du compte courant classés dans
       sa sous-catégorie d'épargne, postérieurs au dernier relevé et non appariés, comptent comme ses opérations (signe
-      inversé). Les intérêts n'apparaissent qu'au relevé suivant ou à une saisie.
+      inversé). Les intérêts n'apparaissent qu'au relevé suivant ou à une saisie. Si un autre livret non synchronisé
+      partage cette sous-catégorie, rien ne dit auquel va le virement : chacun s'en tient à son relevé.
     """
 
     def __init__(self, conn: sqlite3.Connection, account_id: int):
@@ -43,12 +50,12 @@ class _Ledger:
         last_statement = self._section_days[-1] if self._section_days else None
         ops = conn.execute("SELECT op_date, amount_cents FROM transactions WHERE account_id = ?",
                            (account_id,)).fetchall()
-        synced = conn.execute("SELECT 1 FROM external_accounts WHERE account_id = ? AND ignored = 0 LIMIT 1",
-                              (account_id,)).fetchone() is not None
         self._inferred_days: list[str] = []
-        if not synced:
+        unsynced = _unsynced_livrets(conn)
+        if account_id in unsynced:
             category = savings_category_for_account(conn, account_id, create=False)
-            if category is not None:
+            if category is not None and not any(savings_category_for_account(conn, other, create=False) == category
+                                                for other in unsynced if other != account_id):
                 inferred = conn.execute(
                     "SELECT t.op_date, -t.amount_cents FROM transactions t JOIN accounts a ON a.id = t.account_id "
                     "WHERE t.category_id = ? AND a.kind = 'checking' "
@@ -331,6 +338,14 @@ def merge_crypto(conn: sqlite3.Connection, source: str, target: str, name: str) 
     return group
 
 
+def _deposited(conn: sqlite3.Connection, category_id: int, until: date) -> int:
+    """Net versé (centimes) dans une sous-catégorie d'épargne jusqu'à `until` compris, sur tous les comptes, jambes
+    miroir exclues. Borné : la valeur d'un mois passé ne se compare pas aux versements faits depuis."""
+    return conn.execute("SELECT COALESCE(SUM(-amount_cents), 0) FROM transactions "
+                        "WHERE category_id = ? AND mirror_of IS NULL AND op_date <= ?",
+                        (category_id, until.isoformat())).fetchone()[0]
+
+
 def _change(end: int | None, before: int | None) -> int | None:
     return None if end is None or before is None else end - before
 
@@ -359,7 +374,7 @@ def dashboard(conn: sqlite3.Connection, period: Period, today: date) -> dict:
         else:
             found, past = snaps.visible_at(conn, as_of, hidden), snaps.visible_at(conn, before, hidden)
         value = None if found is None else found[0]
-        deposited = None if category_id is None else to_cents(_net_deposited(conn, category_id)[2])
+        deposited = None if category_id is None else _deposited(conn, category_id, as_of)
         if found is not None:
             if market:
                 market_unpriced += found[2]

@@ -41,7 +41,9 @@ import pdfplumber
 from app.receipts.model import ParsedReceipt, Payment, ReceiptLine, ReceiptParseError
 from app.store.repo import fold
 
-MAX_PAGES = 20          # un ticket tient sur quelques pages ; au-delà, un PDF hostile ou inattendu
+# Un ticket tient sur quelques pages. Cette limite ne protège pas d'un PDF hostile (pdfplumber parcourt toutes les
+# pages à l'ouverture, une seule peut saturer la mémoire) : c'est le rôle du processus isolé (app.receipts.isolation).
+MAX_PAGES = 20
 NO_AISLE = "SANS RAYON"
 DISCOUNT_AISLE = "REMISES"
 

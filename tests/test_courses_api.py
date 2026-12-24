@@ -3,6 +3,8 @@
 Aucun test ne démarre la relève ni ne touche le réseau : `Settings.mail` vaut None, ou l'application est
 créée avec `start_mail_thread=False` et la relève est remplacée par un faux passage.
 """
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -12,9 +14,11 @@ from reportlab.pdfgen import canvas
 
 import app.main as main_module
 import app.receipts.mailsync as mailsync
+import app.tabs.courses as courses
 from app.auth import hash_password
 from app.config import MailSettings, Settings
 from app.main import create_app
+from app.receipts.model import ParserUnavailable
 from app.store.db import connect
 from tests.receiptgen import Item, make_superu_receipt
 
@@ -97,8 +101,8 @@ def family_id(env: Env, name: str) -> int:
 
 def test_tabs_order_includes_courses(env_courses):
     tabs = [t["id"] for t in env_courses.client.get("/api/tabs").json()]
-    assert tabs == ["overview", "budget", "categories", "courses", "transactions", "epargne", "a_classer", "releves",
-                    "banque", "regles"]
+    expected = ["categories", "courses", "transactions"]
+    assert [t for t in tabs if t in expected] == expected
 
 
 def test_upload_links_and_summary_counts_whole_consumption(env_courses):
@@ -263,7 +267,7 @@ def test_sync_enabled_runs_a_pass_then_matches(tmp_path, monkeypatch):
         env.tx("2025-01-20", -1000)              # le débit arrive après le ticket
         calls = []
 
-        def fake_sync_once(cfg, write, receipts_dir, parsers, connect=None):
+        def fake_sync_once(cfg, write, receipts_dir, parsers, connect=None, *, should_stop):
             calls.append(cfg)
             return {"messages": 0, "files": 0, "error": None}
 
@@ -342,7 +346,10 @@ def test_startup_rereads_pending_matches_and_keeps_user_families(env_courses):
     env.conn.execute("UPDATE aisle_families SET name = 'Laitages' WHERE name = 'Crèmerie'")
     env.conn.execute("DELETE FROM aisle_families WHERE name = 'Animaux'")
     env.conn.commit()
-    create_app(env.settings, start_mail_thread=False)                 # redémarrage
+    with TestClient(create_app(env.settings, start_mail_thread=False)):      # redémarrage : lu en tâche de fond
+        limit = time.monotonic() + 30
+        while env.get(f"/receipts/{rid}")["link"] != "auto" and time.monotonic() < limit:
+            time.sleep(0.05)
     assert env.get(f"/receipts/{rid}")["link"] == "auto"
     names = [f["name"] for f in env.get("/aisles")["families"]]
     assert "Laitages" in names and "Crèmerie" not in names and "Animaux" not in names
@@ -408,3 +415,96 @@ def test_deleted_receipt_not_reimported_by_mail_but_manual_upload_restores(env_c
     r = env.client.post(f"{URL}/upload", files=[("files", ("ticket_a.pdf", data, "application/pdf"))], headers=H)
     assert [f["outcome"] for f in r.json()] == ["stored"]
     assert env.conn.execute("SELECT COUNT(*) FROM receipt_tombstones").fetchone()[0] == 0
+
+
+# --- Catégorie « Courses » renommée, supprimée ou remplacée ------------------------------------
+
+AMOUNTS = ("total", "total_compare", "undetailed", "undetailed_compare", "by_payment", "families", "out_of_courses")
+
+
+def rename(env: Env, category: str, name: str) -> None:
+    env.conn.execute("UPDATE categories SET name = ? WHERE id = ?", (name, env.cat[category]))
+    env.conn.commit()
+
+
+def test_renaming_the_courses_category_keeps_every_amount(env_courses):
+    env = env_courses
+    env.tx("2025-01-22", -700, category="Transport", label="CB U STATION TEST")
+    env.upload("ticket_d.pdf", when=datetime(2025, 1, 22, 8, 0, 0),
+               aisles=[("CREMERIE L.S.", [Item("BEURRE FICTIF", 700)])])
+    before = env.get("/summary", **JAN, **DEC)
+    assert before["courses_category"] == {"id": env.cat["Courses"], "name": "Courses"}
+    assert before["total"] == "61.60" and len(before["out_of_courses"]) == 1
+    # un débit relié de chaque côté : à égalité, la plus ancienne catégorie, sinon la plus représentée
+    env.tx("2025-01-25", -900)
+    env.upload("ticket_e.pdf", when=datetime(2025, 1, 25, 8, 0, 0),
+               aisles=[("CREMERIE L.S.", [Item("BEURRE FICTIF", 900)])])
+    before = env.get("/summary", **JAN, **DEC)
+    rename(env, "Courses", "Alimentation")
+    after = env.get("/summary", **JAN, **DEC)
+    assert {k: after[k] for k in AMOUNTS} == {k: before[k] for k in AMOUNTS}
+    assert after["courses_category"] == {"id": env.cat["Courses"], "name": "Alimentation"}
+
+
+def test_courses_category_is_found_whatever_its_case(env_courses):
+    env = env_courses
+    rename(env, "Courses", "COURSES")
+    assert env.get("/summary", **JAN)["courses_category"]["id"] == env.cat["Courses"]
+
+
+def test_renamed_category_without_any_linked_receipt_is_reported(tmp_path):
+    """Rien ne permet de la retrouver : le dire, plutôt qu'afficher un total à zéro sans explication."""
+    env = Env(tmp_path)
+    try:
+        env.tx("2025-01-20", -2460)
+        assert env.get("/summary", **JAN)["undetailed"] == "24.60"
+        rename(env, "Courses", "Alimentation")
+        s = env.get("/summary", **JAN)
+        assert s["courses_category"] is None and s["undetailed"] == "0.00"
+    finally:
+        env.conn.close()
+
+
+# --- Lecture des PDF hors du verrou d'écriture -------------------------------------------------
+
+class Watcher:
+    """Lecteur factice qui vérifie, pendant qu'il lit, que l'application peut écrire."""
+
+    store = "superu"
+
+    def __init__(self, env: Env, error: Exception | None = None):
+        self.env, self.error, self.wrote = env, error, 0
+
+    def kind(self, pdf):
+        done = threading.Event()
+        threading.Thread(target=lambda: self.env.app.state.write(lambda conn: done.set()), daemon=True).start()
+        self.wrote += done.wait(5)
+        return "receipt"
+
+    def parse(self, pdf):
+        self.kind(pdf)
+        if self.error:
+            raise self.error
+        from app.receipts.superu import SuperUParser
+        return SuperUParser().parse(pdf)
+
+
+def test_upload_and_reread_do_not_hold_the_write_lock(env_courses, monkeypatch):
+    env = env_courses
+    watcher = Watcher(env)
+    monkeypatch.setattr(courses, "PARSERS_RECEIPTS", [watcher])
+    r = env.upload("ticket_b.pdf", when=datetime(2025, 1, 15, 10, 0, 0),
+                   aisles=[("CREMERIE L.S.", [Item("YAOURT FICTIF", 300)])], payments=[("TITRE RESTAURANT", 300)])
+    assert r["status"] == "ok" and watcher.wrote == 2
+    same = {"files": ("copie.pdf", (env.tmp / "ticket_b.pdf").read_bytes(), "application/pdf")}
+    assert env.client.post(f"{URL}/upload", files=same, headers=H).json()[0]["outcome"] == "duplicate"
+    assert watcher.wrote == 2                                   # un doublon n'est pas relu
+    assert env.post("/reread").json() == {"ok": 2} and watcher.wrote == 4
+
+
+def test_reread_without_available_parser_changes_nothing(env_courses, monkeypatch):
+    env = env_courses
+    monkeypatch.setattr(courses, "PARSERS_RECEIPTS", [Watcher(env, ParserUnavailable("analyse impossible"))])
+    r = env.post("/reread")
+    assert r.status_code == 503 and "réessayez" in r.json()["detail"]
+    assert env.get(f"/receipts/{env.a['receipt_id']}")["status"] == "ok"

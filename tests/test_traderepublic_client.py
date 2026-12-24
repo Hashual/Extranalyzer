@@ -116,12 +116,13 @@ def test_session_round_trips_json():
 
 
 def test_urllib_http_maps_network_errors(monkeypatch):
-    import urllib.request
+    from app.sources import transport
     from app.sources.traderepublic.client import urllib_http
 
-    def boom(*args, **kwargs):
-        raise OSError("hors ligne")
-    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    class Offline:
+        def open(self, *args, **kwargs):
+            raise OSError("hors ligne")
+    monkeypatch.setattr(transport, "_opener", Offline)
     with pytest.raises(TRError) as err:
         urllib_http("GET", "https://exemple.invalid/", {}, None)
     assert (err.value.status, err.value.code) == (0, "NETWORK")

@@ -72,7 +72,7 @@ def rows_by_name(summary):
 def test_tab_is_listed_after_overview(env):
     client = env[0]
     ids = [t["id"] for t in client.get("/api/tabs").json()]
-    assert ids.index("budget") == ids.index("overview") + 1
+    assert ids.index("overview") < ids.index("budget") < ids.index("categories")
 
 
 def test_summary_without_targets(env):
