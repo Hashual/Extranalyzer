@@ -331,6 +331,17 @@ ALTER TABLE wallet_positions_new RENAME TO wallet_positions;
 CREATE INDEX idx_wallet_positions_snapshot ON wallet_positions(snapshot_id);
 -- fin v14
 
-PRAGMA user_version = 14;
+-- v15 : déclaration de revenus, réponse et état de chaque fiche de l'onglet Fiscalité
+CREATE TABLE tax_marks (
+    income_year INTEGER NOT NULL,          -- année des revenus (celle du fichier de règles)
+    topic TEXT NOT NULL,                   -- identifiant de la fiche dans app/fiscal/regles_<année>.toml
+    answer TEXT NULL,
+    status TEXT NULL CHECK(status IN ('done','not_concerned')),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(income_year, topic)
+);
+-- fin v15
+
+PRAGMA user_version = 15;
 
 COMMIT;

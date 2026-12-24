@@ -270,7 +270,8 @@ def test_post_without_custom_header_forbidden(client):
 
 def test_default_tabs(client):
     assert ENABLED_TABS == ["overview", "analyses", "budget", "abonnements", "bilan", "categories", "courses",
-                            "transactions", "epargne", "a_classer", "releves", "banque", "regles"]
+                            "transactions", "epargne", "fiscalite", "a_classer", "releves", "banque",
+                            "regles"]
     assert client.get("/api/tabs").json() == [
         {"id": "overview", "title": "Vue d'ensemble", "order": 10, "group": "suivi"},
         {"id": "analyses", "title": "Analyses", "order": 12, "group": "suivi"},
@@ -281,6 +282,7 @@ def test_default_tabs(client):
         {"id": "courses", "title": "Courses", "order": 25, "group": "operations"},
         {"id": "transactions", "title": "Transactions", "order": 30, "group": "operations"},
         {"id": "epargne", "title": "Épargne", "order": 40, "group": "patrimoine"},
+        {"id": "fiscalite", "title": "Fiscalité", "order": 45, "group": "patrimoine"},
         {"id": "a_classer", "title": "À classer", "order": 50, "group": "operations"},
         {"id": "releves", "title": "Relevés", "order": 60, "group": "reglages"},
         {"id": "banque", "title": "Connexions", "order": 65, "group": "reglages"},

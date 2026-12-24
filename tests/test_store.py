@@ -109,9 +109,35 @@ def test_connect_waits_on_busy_database(tmp_path):
     c.close()
 
 
+def _as_v14(schema: str) -> str:
+    """Schéma courant ramené à la version 14 (sans suivi de la déclaration de revenus)."""
+    v14 = re.sub(r"-- v15 :.*?-- fin v15\n\n?", "", schema, flags=re.S).replace("user_version = 15", "user_version = 14")
+    assert "tax_marks" not in v14 and "user_version = 14" in v14
+    return v14
+
+
+def test_migrate_14_to_15_adds_tax_marks(tmp_path):
+    from importlib import resources
+    schema = resources.files("app.store").joinpath("schema.sql").read_text(encoding="utf-8")
+    raw = sqlite3.connect(tmp_path / "v14.db")
+    raw.executescript(_as_v14(schema))
+    raw.execute("INSERT INTO accounts(id, number, label, kind) VALUES (1, 'A1', 'Courant fictif', 'checking')")
+    raw.commit()
+    raw.close()
+    c = connect(tmp_path / "v14.db")
+    assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert c.execute("SELECT label FROM accounts").fetchall() == [("Courant fictif",)]
+    c.execute("INSERT INTO tax_marks(income_year, topic, answer, status, updated_at) VALUES (2026, 'pea', 'no', 'done', 'x')")
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("INSERT INTO tax_marks(income_year, topic, status, updated_at) VALUES (2026, 'dons', 'autre', 'x')")
+    with pytest.raises(sqlite3.IntegrityError):                       # une seule ligne par année et par fiche
+        c.execute("INSERT INTO tax_marks(income_year, topic, status, updated_at) VALUES (2026, 'pea', NULL, 'x')")
+    c.close()
+
+
 def _as_v13(schema: str) -> str:
     """Schéma courant ramené à la version 13 (sans Trade Republic)."""
-    v13 = re.sub(r"-- v14 :.*?-- fin v14\n\n?", "", schema, flags=re.S).replace("user_version = 14", "user_version = 13")
+    v13 = re.sub(r"-- v14 :.*?-- fin v14\n\n?", "", _as_v14(schema), flags=re.S).replace("user_version = 14", "user_version = 13")
     assert "traderepublic" not in v13 and "user_version = 13" in v13
     return v13
 
@@ -130,7 +156,7 @@ def test_migrate_13_to_14_keeps_wallets_snapshots_and_positions(tmp_path):
     before_p = raw.execute("SELECT * FROM wallet_positions").fetchall()
     raw.close()
     c = connect(tmp_path / "v13.db")
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert c.execute("SELECT * FROM wallets").fetchall() == before_w
     assert c.execute("SELECT * FROM wallet_snapshots").fetchall() == before_s
     assert c.execute("SELECT * FROM wallet_positions").fetchall() == before_p
@@ -169,7 +195,7 @@ def test_migrate_13_to_14_ignores_orphan_in_unrelated_table(tmp_path):
     raw.commit()
     raw.close()
     c = connect(path)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     c.close()
 
 
@@ -189,7 +215,7 @@ def test_migrate_13_to_14_refuses_orphan_position_and_rolls_back(tmp_path):
     raw.commit()
     raw.close()
     c = connect(path)       # la base réparée migre, clés étrangères rétablies
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     c.close()
 

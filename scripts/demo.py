@@ -22,6 +22,7 @@ from app.classify.normalize import normalize_label  # noqa: E402
 from app.classify.seed import load_seed  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.receipts.aisles import aisle_id, load_aisle_seed  # noqa: E402
+from app.sources.traderepublic.runtime import ADDRESSES  # noqa: E402
 from app.store.db import connect  # noqa: E402
 
 PASSWORD = "demo"
@@ -104,6 +105,14 @@ def _operations(rng: random.Random, today: date) -> list[tuple[int, date, str, i
                         -rng.randint(1500, 18000)))
         if first.month == 9:
             ops.append((1, day(17), "PRLV SEPA DGFIP TAXE FONCIERE", -41200))
+        if first.month in (1, 5, 11):                          # dépenses à examiner dans l'onglet Fiscalité
+            ops.append((1, day(16), f"PAIEMENT CB {day(16):%d%m} FONDATION DES TILLEULS CARTE 0000", -3000))
+        if first.month in (3, 9):
+            ops.append((1, day(11), "PRLV SEPA URSSAF CESU MENAGE", -8400))
+        if first.month in (2, 5, 8, 11):
+            ops.append((1, day(9), "VIR SEPA KRAKEN DEMO", -20000))
+        if first.month == 10:
+            ops.append((1, day(22), "VIR DE KRAKEN DEMO", 15000))
         if index % 3 == 1:
             ops.append((1, day(20), "VIR INST M FICTIF REMBOURSEMENT", rng.randint(1500, 6000)))
         for account, amount, label in ((2, 25000, "LIVRET BLEU"), (3, 5000, "LIVRET JEUNE")):
@@ -164,7 +173,8 @@ def _insert_rules(conn, categories: dict[str, int]) -> None:
     rules = [(label.removeprefix("PRLV SEPA "), path) for label, path, *_ in MONTHLY if label.startswith("PRLV")]
     rules += [(label, path) for label, path, *_ in VARIABLE]
     rules += [("ORION SALAIRE", "Revenus/Salaire"), ("DGFIP", "Impôts & taxes"),
-              ("FICTIF REMBOURSEMENT", "Revenus/Remboursements de proches")]
+              ("FICTIF REMBOURSEMENT", "Revenus/Remboursements de proches"), ("KRAKEN DEMO", "Épargne/Kraken"),
+              ("URSSAF CESU", "Divers"), ("FONDATION DES TILLEULS", "Divers")]
     for pattern, path in rules:
         conn.execute("INSERT INTO rules(pattern, match, category_id, priority) VALUES (?, 'contains', ?, 100)",
                      (pattern, categories[path]))
@@ -172,12 +182,15 @@ def _insert_rules(conn, categories: dict[str, int]) -> None:
 
 def _insert_wallets(conn, rng: random.Random, today: date, categories: dict[str, int]) -> None:
     wallets = [("DemoSo1anaAdresse11111111111111111111111111", "Portefeuille démo", "solana",
-                [("sol", "So11111111111111111111111111111111111111112", "SOL", "Solana", 140000),
+                [("sol", "So11111111111111111111111111111111111111112", "SOL", "Solana", 100000),
+                 ("stake", "DemoStake", "SOL", "Solana en staking", 40000),
                  ("token", "DemoUsdc", "USDC", "Dollar démo", 32000)]),
                ("kraken-demo", "Kraken", "kraken",
                 [("token", "kraken:BTC", "BTC", "Bitcoin", 260000), ("token", "kraken:ETH", "ETH", "Ether", 90000)]),
-               ("tr-demo-pea", "PEA", "traderepublic",
-                [("security", "FR0000000001", "ETF MONDE", "ETF Monde démo", 410000)])]
+               (ADDRESSES["pea"], "PEA", "traderepublic",
+                [("security", "FR0000000001", "ETF MONDE", "ETF Monde démo", 410000)]),
+               (ADDRESSES["cto"], "Compte-titres", "traderepublic",
+                [("security", "FR0000000002", "ACTIONS", "Actions démo", 85000)])]
     for address, label, provider, positions in wallets:
         wallet = conn.execute(
             "INSERT INTO wallets(address, label, savings_category_id, created_at, last_sync_at, provider) "

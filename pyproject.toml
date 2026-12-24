@@ -29,6 +29,7 @@ include = ["app*"]
 "app.store" = ["schema.sql"]
 "app.classify" = ["rules.seed.toml"]
 "app.receipts" = ["aisles.seed.toml"]
+"app.fiscal" = ["regles_*.toml"]
 "app" = ["web/*", "web/**/*"]
 
 [tool.pytest.ini_options]

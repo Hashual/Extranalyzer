@@ -93,7 +93,7 @@ def test_invalid_periods_are_rejected(env, path):
 def test_tabs_are_registered_in_order(env):
     assert [t["id"] for t in env[0].get("/api/tabs").json()] == [
         "overview", "analyses", "budget", "abonnements", "bilan", "categories", "courses", "transactions", "epargne",
-        "a_classer", "releves", "banque", "regles"]
+        "fiscalite", "a_classer", "releves", "banque", "regles"]
 
 
 # --- Vue d'ensemble ----------------------------------------------------------------------------
@@ -1042,8 +1042,8 @@ def test_regles_test_preview(env):
 
 # --- Modules -----------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("module", ["overview", "budget", "categories", "courses", "transactions", "epargne", "a_classer",
-                                    "releves", "regles"])
+@pytest.mark.parametrize("module", ["overview", "budget", "categories", "courses", "transactions", "epargne", "fiscalite",
+                                    "a_classer", "releves", "regles"])
 def test_tab_module_imports_alone_without_app_main(module):
     code = (f"import sys, app.tabs.{module} as m; "
             f"assert m.TAB.id == {module!r}; assert 'app.main' not in sys.modules")

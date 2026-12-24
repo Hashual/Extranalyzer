@@ -6,7 +6,7 @@ from typing import TypeVar
 
 T = TypeVar("T")
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 BUSY_TIMEOUT_S = 30     # une écriture d'onglet attend la fin d'une ré-analyse au lieu d'échouer
 
 _MIGRATE_2_TO_3 = """
@@ -323,6 +323,22 @@ PRAGMA user_version = 14;
 """
 
 
+# 14 -> 15 : réponses et état des fiches de l'onglet Fiscalité
+_MIGRATE_14_TO_15 = """
+BEGIN;
+CREATE TABLE tax_marks (
+    income_year INTEGER NOT NULL,          -- année des revenus (celle du fichier de règles)
+    topic TEXT NOT NULL,                   -- identifiant de la fiche dans app/fiscal/regles_<année>.toml
+    answer TEXT NULL,
+    status TEXT NULL CHECK(status IN ('done','not_concerned')),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(income_year, topic)
+);
+PRAGMA user_version = 15;
+COMMIT;
+"""
+
+
 def _migrate_13_to_14(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys=OFF")     # sans effet dans une transaction : donc avant le script
     try:
@@ -398,6 +414,9 @@ def connect(path: Path, *, check_same_thread: bool = True) -> sqlite3.Connection
             version = 13
         if version == 13:   # 13 -> 14 : fournisseur Trade Republic
             _migrate_13_to_14(conn)
+            version = 14
+        if version == 14:   # 14 -> 15 : suivi de la déclaration de revenus
+            conn.executescript(_MIGRATE_14_TO_15)
     except Exception:
         if conn.in_transaction:
             conn.rollback()
