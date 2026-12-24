@@ -1,10 +1,12 @@
 // Onglet « Épargne » : tableau de bord des avoirs (livrets, portefeuilles crypto, comptes boursiers), répartition,
 // évolution, cartes par endroit ; les flux de la période (versements, retraits, net) sont dans une section repliable.
+// `place` dans l'adresse ouvre la page d'un portefeuille ou d'un compte boursier : courbe, positions, versements.
 // Les avoirs passent par money(…, "balance") et les flux par money(…, "savings") : tout suit le masquage.
 import { cssVar, KIND_COLORS, mountChart, palette } from "../charts.js";
 import { amount, confirmDialog, el, emptyNote, formatDate, hasTab, money, moneyRound, monthLabels, promptDialog,
-  scopeParams, section, signedMoney } from "../ui.js";
+  scopeParams, section, shortLabel, signedMoney } from "../ui.js";
 import { isMasked, MASK } from "../privacy.js";
+import { localToday } from "../period.js";
 import { positionsBlock } from "./banque-wallets.js";
 
 export const id = "epargne";
@@ -14,41 +16,17 @@ const PCT = new Intl.NumberFormat("fr-FR", { style: "percent", maximumFractionDi
 
 let allocationView = "by_place";        // choix de l'anneau, gardé d'un rafraîchissement à l'autre
 let flowsOpen = false;                  // section « Mouvements de la période » dépliée ou non
-let openWallet = null;                  // portefeuille ou compte boursier dont les positions sont dépliées (id)
-let revealDetail = false;               // positions qui viennent d'être demandées : la page défile jusqu'à elles
 let marketNotice = null;                // échec du bouton « Actualiser » de la Bourse, affiché après le rechargement
 
+const STALE_HOURS = 48;                 // au-delà, un relevé est signalé comme ancien (les relevés sont quotidiens)
 const TR_API = "/tabs/banque/traderepublic";
+const CRYPTO_REFRESH = { solana: ["Solana", "/tabs/banque/wallets/refresh"],
+  kraken: ["Kraken", "/tabs/banque/kraken/refresh"] };
 const TR_UNLINKED = "Trade Republic n'est pas relié ou la session a expiré : ";
 const TR_EXPIRED = "session expirée : reconnectez Trade Republic";     // last_error d'un compte à la session expirée
 
 /** Portefeuille crypto ou compte boursier : les deux sont des portefeuilles côté serveur (même détail). */
 const isWallet = (p) => p.kind === "wallet" || p.kind === "market";
-
-/** Détail des positions du portefeuille déplié (masquer un jeton, nommer un validateur ; titres en Bourse). */
-async function walletDetail(ctx, places) {
-  const place = places.find((p) => isWallet(p) && p.id === openWallet);
-  if (!place) {
-    openWallet = null;
-    return null;
-  }
-  let data;
-  try {
-    data = await ctx.api.get("/tabs/banque/wallets");
-  } catch (e) {               // le détail ne doit jamais empêcher l'affichage du tableau de bord
-    openWallet = null;
-    return el("p", { className: "error", attrs: { role: "alert" }, text: `Détail indisponible : ${e.message}` });
-  }
-  const wallet = data.wallets.find((w) => w.id === openWallet);
-  if (!wallet) {
-    openWallet = null;
-    return null;
-  }
-  return section(`Positions · ${wallet.label}`,
-    wallet.last_error ? el("p", { className: "error", attrs: { role: "alert" },
-      text: `Dernière actualisation en échec : ${wallet.last_error}` }) : null,
-    positionsBlock(wallet, ctx));
-}
 
 /** "2025-01-31" → "31/01" (ou "31/01/25" quand la courbe couvre plusieurs années). */
 const dayMonth = (iso, withYear = false) =>
@@ -57,7 +35,7 @@ const dayMonth = (iso, withYear = false) =>
 function tile(label, value, ...notes) {
   return el("div", { className: "tile" },
     el("p", { className: "tile-label", text: label }),
-    el("p", { className: "tile-value", text: value }),
+    el("p", { className: "tile-value" }, value),
     ...notes);
 }
 
@@ -70,6 +48,22 @@ function variationNote(change, suffix = "", tag = "p") {
   if (change === null) return null;
   const sign = Number(change) < 0 ? "bad" : Number(change) > 0 ? "good" : "";
   return note(`${signedMoney(change, "balance")}${suffix}`, `variation ${isMasked("balance") ? "" : sign}`.trim(), tag);
+}
+
+/** Taux signé (« +4,2 % »), masqué avec les soldes : il révélerait le signe du gain. */
+function signedRate(rate) {
+  return isMasked("balance") ? MASK : `${rate > 0 ? "+" : ""}${PCT.format(rate)}`;
+}
+
+/** Gain ou perte face au net versé : « −140,00 € (−10 %) ». Le taux manque quand rien n'est versé. */
+function gain(p) {
+  return el("span", {}, signedGap(p.gap), p.gap_rate === null ? null : ` (${signedRate(p.gap_rate)})`);
+}
+
+/** Origine de la variation : « versé +400,00 €, marché −40,00 € ». Null si l'une des deux parts est inconnue. */
+function changeOrigin(p) {
+  if (p.market_change === null || p.deposited_period === null) return null;
+  return `versé ${signedMoney(p.deposited_period, "balance")}, marché ${signedMoney(p.market_change, "balance")}`;
 }
 
 /** Écart signé (+/−), coloré sauf en mode discret. */
@@ -108,21 +102,15 @@ function dashboardTiles(d) {
 
   // Portefeuilles à valeur connue mais sans versé comparable (pas de catégorie d'épargne) : hors comparaison.
   const excluded = d.places.filter((p) => p.kind === "wallet" && p.value !== null && p.deposited === null).length;
-  const gapNote = crypto.gap === null ? null
-    : el("p", { className: "variation" },
-      el("span", { text: "Écart " }), signedGap(crypto.gap),
-      crypto.compared_partial
-        ? el("span", { className: "muted", text: excluded ? ` (hors ${excluded} portefeuille(s))` : " (partiel)" })
-        : null);
-  const comparison = crypto.deposited === null || crypto.compared_value === null
-    ? "—" : `${money(crypto.deposited, "balance")} → ${money(crypto.compared_value, "balance")}`;
+  const left = excluded ? ` (hors ${excluded} portefeuille(s))` : " (partiel)";
+  const cryptoGain = crypto.gap === null ? null : el("p", { className: "variation" }, gain(crypto),
+    ` pour ${money(crypto.deposited, "balance")} versés${crypto.compared_partial ? left : ""}`);
 
   return el("div", { className: "tiles" },
     tile("Épargne totale", total.value === null ? "—" : money(total.value, "balance"), totalChange, totalHint),
     tile("Livrets", savings.value === null ? "—" : money(savings.value, "balance"), ...savingsNotes),
-    tile("Crypto", crypto.value === null ? "—" : money(crypto.value, "balance"), ...cryptoNotes),
-    tile("Bourse", market.value === null ? "—" : money(market.value, "balance"), ...marketNotes),
-    tile("Versé → valeur", comparison, gapNote));
+    tile("Crypto", crypto.value === null ? "—" : money(crypto.value, "balance"), cryptoGain, ...cryptoNotes),
+    tile("Bourse", market.value === null ? "—" : money(market.value, "balance"), ...marketNotes));
 }
 
 /**
@@ -215,49 +203,36 @@ function evolutionCard(d) {
   return card;
 }
 
-/** Carte d'un livret, d'un portefeuille ou d'un compte boursier : même structure (nom, valeur, variation, ligne
- * d'info, actions). */
-function placeCard(p, ctx) {
+/** Carte d'un livret, d'un portefeuille ou d'un compte boursier : même structure (nom, valeur, variation, lignes
+ * d'info, actions). Un clic ouvre la page du placement, ou la catégorie d'épargne d'un livret. */
+function placeCard(p, ctx, asOf) {
   const wallet = isWallet(p);
-  const canDetail = wallet && hasTab(ctx, "banque");
-  const open = wallet && openWallet === p.id;
-  const toggleDetail = () => {
-    openWallet = open ? null : p.id;
-    revealDetail = !open;
-    ctx.refresh().catch((e) => {
-      openWallet = open ? p.id : null;
-      revealDetail = false;
-      if (e.status !== 401) ctx.toast(`Détail indisponible : ${e.message}`, "error");
-    });
-  };
-  const target = wallet ? (canDetail ? toggleDetail : null)
+  const target = wallet ? () => ctx.navigate("epargne", { place: String(p.id) })
     : p.category_id !== null && hasTab(ctx, "categories") ? () => ctx.navigate("categories", { id: p.category_id })
       : null;
   const lines = [
     el("span", { className: "place-name", text: p.name }),
     p.value === null ? el("span", { className: "place-value muted", text: "valeur inconnue" })
       : el("span", { className: "place-value", text: money(p.value, "balance") }),
-    variationNote(p.change, " sur la période", "span") || el("span", { className: "variation muted", text: "—" }),
-    wallet ? walletInfo(p) : el("span", { className: "muted place-info", text: p.balance_source ? balanceOrigin(p) : "" }),
+    ...(wallet ? walletLines(p, asOf) : [
+      variationNote(p.change, " sur la période", "span") || el("span", { className: "variation muted", text: "—" }),
+      el("span", { className: "muted place-info", text: p.balance_source ? balanceOrigin(p) : "" })]),
   ];
   const card = target
-    ? el("button", { type: "button", className: `place-card clickable${open ? " open" : ""}`, on: { click: target },
-      attrs: wallet ? { "aria-expanded": String(open), title: "Voir le détail des positions" }
-        : { title: "Voir la catégorie" } },
-    ...lines)
+    ? el("button", { type: "button", className: "place-card clickable", on: { click: target },
+      attrs: { title: wallet ? "Voir la courbe, les positions et les versements" : "Voir la catégorie" } }, ...lines)
     : el("div", { className: "place-card" }, ...lines);
-  // Session expirée : lien vers l'onglet Connexions, hors de la carte (un bouton ne peut pas en contenir un autre).
-  const reconnect = p.kind === "market" && p.last_error === TR_EXPIRED && hasTab(ctx, "banque")
+  const reconnect = reconnectLink(p, ctx);
+  return el("div", { className: "place-wrap" }, card,
+    !wallet ? balanceActions(p, ctx) : reconnect ? el("div", { className: "place-actions" }, reconnect) : null);
+}
+
+/** Session expirée : lien vers l'onglet Connexions, hors de la carte (un bouton ne peut pas en contenir un autre). */
+function reconnectLink(p, ctx) {
+  return p.kind === "market" && p.last_error === TR_EXPIRED && hasTab(ctx, "banque")
     ? el("button", { type: "button", className: "link", text: "Se reconnecter (onglet Connexions)",
       on: { click: () => ctx.navigate("banque") } })
     : null;
-  const actions = wallet
-    ? el("div", { className: "place-actions" }, canDetail
-      ? el("button", { type: "button", className: "link", text: open ? "Masquer les positions" : "Voir les positions",
-        on: { click: toggleDetail } })
-      : null, reconnect)
-    : balanceActions(p, ctx);
-  return el("div", { className: "place-wrap" }, card, actions);
 }
 
 /** "2026-12-05T09:00:00+00:00" → « 05/12/2026 10:00 » (heure locale). */
@@ -266,26 +241,76 @@ function dateTime(iso) {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
 }
 
-/** Compte boursier : date de la dernière actualisation, ou son échec (texte, jamais du HTML). */
-function marketInfo(p) {
-  if (p.last_error) {
-    return el("span", { className: "error place-info", text: `dernière actualisation en échec : ${p.last_error}` });
+/** Date du relevé qui donne la valeur ; pour la période en cours, l'échec de la dernière actualisation ou un relevé
+ * ancien (textes, jamais du HTML). */
+function freshness(p, asOf) {
+  const current = asOf >= localToday();
+  const read = p.read_at ? `relevé du ${dateTime(p.read_at)}` : "aucun relevé";
+  if (current && p.last_error) {
+    return el("span", { className: "error place-info",
+      text: `actualisation en échec : ${p.last_error} · ${read}` });
   }
-  return el("span", { className: "muted place-info",
-    text: p.last_sync_at ? `actualisé le ${dateTime(p.last_sync_at)}` : "pas encore actualisé" });
+  const old = current && p.read_at && Date.now() - Date.parse(p.read_at) > STALE_HOURS * 3600000;
+  return el("span", { className: `${old ? "tile-note" : "muted"} place-info`, text: old ? `${read}, à actualiser` : read });
 }
 
-function walletInfo(p) {
-  if (p.kind === "market") return marketInfo(p);
-  if (p.deposited === null) return el("span", { className: "muted place-info", text: "versé inconnu" });
-  return el("span", { className: "place-info" }, `Versé ${money(p.deposited, "balance")}`,
-    p.gap !== null ? el("span", {}, " · écart ", signedGap(p.gap)) : null);
+/** Lignes d'un portefeuille ou d'un compte boursier : gain face au versé, variation et son origine, date du relevé. */
+function walletLines(p, asOf) {
+  const origin = changeOrigin(p);
+  return [
+    p.deposited === null ? el("span", { className: "muted place-info", text: "versé inconnu" })
+      : el("span", { className: "place-info" }, p.gap === null ? null : gain(p),
+        el("span", { className: "muted", text: `${p.gap === null ? "" : " "}pour ${money(p.deposited, "balance")} versés` })),
+    p.change === null
+      ? el("span", { className: "variation", text: p.value === null ? "" : "pas de relevé avant la période" })
+      : el("span", { className: "variation",
+        text: `${signedMoney(p.change, "balance")} sur la période` }),
+    p.change !== null && origin ? el("span", { className: "variation", text: `dont ${origin}` }) : null,
+    freshness(p, asOf),
+  ];
 }
 
 /** « Trade Republic n'est pas relié ou la session a expiré : voir l'onglet Connexions », avec le lien. */
 function unlinkedNote(ctx) {
   return [TR_UNLINKED, el("button", { type: "button", className: "link", text: "voir l'onglet Connexions",
     on: { click: () => ctx.navigate("banque") } })];
+}
+
+/** « Actualiser » les cryptos : chaque service relié (Solana, Kraken), puis rechargement. Un échec de lecture se lit
+ * ensuite sur la carte ; un service non relié ou occupé est dit sur place. */
+function cryptoRefresh(places, ctx) {
+  const services = [...new Set(places.map((p) => p.provider))].filter((name) => CRYPTO_REFRESH[name]);
+  if (!services.length || !hasTab(ctx, "banque")) return null;
+  const error = el("span", { className: "error", attrs: { role: "alert" } });
+  const button = el("button", { type: "button", className: "small", text: "Actualiser" });
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    button.textContent = "Actualisation…";
+    error.textContent = "";
+    const refused = [];
+    for (const service of services) {
+      const [name, path] = CRYPTO_REFRESH[service];
+      try {
+        await ctx.api.post(path, {});
+      } catch (e) {
+        if (e.status === 401) return;                 // écran de connexion déjà affiché
+        refused.push(`${name} : ${e.status === 503 ? "non relié, voir l'onglet Connexions" : e.message}`);
+      }
+    }
+    try {
+      if (refused.length < services.length) {
+        await ctx.refresh();
+        if (refused.length) ctx.toast(refused, "error");
+        return;
+      }
+    } catch (e) {
+      refused.push(e.message);
+    }
+    button.disabled = false;
+    button.textContent = "Actualiser";
+    error.textContent = refused.join(" · ");
+  });
+  return el("span", { className: "row-actions" }, button, error);
 }
 
 /** Petit bouton « Actualiser » de la Bourse : même actualisation que l'onglet Connexions, puis rechargement (ses
@@ -314,14 +339,19 @@ function marketRefresh(ctx) {
   return el("span", { className: "row-actions" }, button, error);
 }
 
-function marketSection(markets, cards, toConnections, ctx) {
+/** Échec de l'actualisation de la Bourse, affiché une fois après le rechargement. */
+function takeMarketNotice(ctx) {
   const notice = marketNotice;
   marketNotice = null;
+  return notice ? el("p", { className: "error", attrs: { role: "alert" } },
+    ...(notice === "unlinked" ? unlinkedNote(ctx) : [notice])) : null;
+}
+
+function marketSection(markets, cards, toConnections, ctx) {
   const linked = hasTab(ctx, "banque") && markets.some((p) => p.provider === "traderepublic");
   return el("section", { className: "card" },
     el("div", { className: "wallets-head" }, el("h2", { text: "Bourse" }), linked ? marketRefresh(ctx) : null),
-    notice ? el("p", { className: "error", attrs: { role: "alert" } },
-      ...(notice === "unlinked" ? unlinkedNote(ctx) : [notice])) : null,
+    takeMarketNotice(ctx),
     markets.length ? cards(markets)
       : el("p", { className: "muted" }, "Aucun compte boursier relié. ", toConnections("Relier un compte")));
 }
@@ -337,14 +367,17 @@ function placesBlocks(d, ctx) {
   const livrets = d.places.filter((p) => p.kind === "savings");
   const wallets = d.places.filter((p) => p.kind === "wallet");
   const markets = d.places.filter((p) => p.kind === "market");
-  const cards = (list) => el("div", { className: "place-cards" }, list.map((p) => placeCard(p, ctx)));
+  const cards = (list) => el("div", { className: `place-cards${list.some(isWallet) ? " place-cards-wide" : ""}` },
+    list.map((p) => placeCard(p, ctx, d.as_of)));
   const toConnections = (text) => (hasTab(ctx, "banque")
     ? el("button", { type: "button", className: "link", text, on: { click: () => ctx.navigate("banque") } }) : null);
   return el("div", { className: "grid-2 places-cols" },
     section("Livrets", livrets.length ? cards(livrets)
       : el("p", { className: "muted" }, "Aucun livret suivi. ", uploadLink("Déposer un relevé PDF"))),
-    section("Crypto", wallets.length ? cards(wallets)
-      : el("p", { className: "muted" }, "Aucun portefeuille suivi. ", toConnections("Ajouter un portefeuille"))),
+    el("section", { className: "card" },
+      el("div", { className: "wallets-head" }, el("h2", { text: "Crypto" }), cryptoRefresh(wallets, ctx)),
+      wallets.length ? cards(wallets)
+        : el("p", { className: "muted" }, "Aucun portefeuille suivi. ", toConnections("Ajouter un portefeuille"))),
     marketSection(markets, cards, toConnections, ctx));
 }
 
@@ -557,25 +590,137 @@ function welcome(ctx) {
       el("li", {}, "Ou suivez vos livrets : ", uploadLink("déposer leurs relevés PDF"))));
 }
 
+// ---- Page d'un placement (portefeuille crypto ou compte boursier) ----
+
+function placeTiles(p) {
+  const origin = changeOrigin(p);
+  return el("div", { className: "tiles" },
+    tile("Valeur", p.value === null ? "—" : money(p.value, "balance")),
+    tile("Versé au total", p.deposited === null ? "—" : money(p.deposited, "balance"),
+      note(p.deposited === null ? "versements inconnus" : "versements moins retraits")),
+    tile("Gain ou perte", p.gap === null ? "—" : gain(p), p.gap === null ? null : note("valeur moins versé, frais compris")),
+    tile("Sur la période", p.change === null ? "—" : signedMoney(p.change, "balance"),
+      note(p.change === null ? "pas de relevé avant la période" : origin || "")));
+}
+
+/** Valeur (ligne pleine, couleur du type de placement) face au net versé (pointillés, en escalier). */
+function placeCurve(d) {
+  const host = el("div", { className: "chart chart-wide" });
+  const read = d.series.filter((p) => p.value !== null).length;
+  const card = section("Valeur et argent versé", host);
+  if (d.series.length < 2 || !read) {
+    host.replaceChildren(emptyNote("Pas encore assez de relevés pour tracer une courbe."));
+    return card;
+  }
+  const multiYear = d.series[0].date.slice(0, 4) !== d.series.at(-1).date.slice(0, 4);
+  const num = (v) => (v === null ? null : Number(v));
+  // Mode discret : sans la ligne du versé, l'écart entre les deux ne trahit pas le signe du gain.
+  const withDeposits = d.place.deposited !== null && !isMasked("balance");
+  requestAnimationFrame(() => {
+    if (!host.isConnected) return;
+    const color = cssVar(d.place.kind === "market" ? "--chart-3" : "--chart-2");
+    mountChart(host, {
+      type: "line",
+      data: { labels: d.series.map((p) => dayMonth(p.date, multiYear)),
+        datasets: [
+          { label: "Valeur", data: d.series.map((p) => num(p.value)), borderColor: color, backgroundColor: color,
+            pointRadius: read === 1 ? 3 : 0, tension: 0 },
+          withDeposits ? { label: "Versé", data: d.series.map((p) => num(p.deposited)), borderColor: cssVar("--muted"),
+            backgroundColor: cssVar("--muted"), borderDash: [5, 4], pointRadius: 0, stepped: true } : null,
+        ].filter(Boolean) },
+      options: {
+        interaction: { mode: "index", intersect: false },
+        scales: { y: { beginAtZero: true, ticks: { callback: (v) => moneyRound(v, "balance") } } },
+        plugins: { legend: { display: withDeposits, position: "bottom" },
+          tooltip: { callbacks: { title: (items) => formatDate(d.series[items[0].dataIndex].date),
+            label: (item) => `${item.dataset.label} : ${item.raw === null ? "—" : money(item.raw, "balance")}` } } },
+      },
+    }, `Valeur de ${d.place.name}${withDeposits ? " et argent versé" : ""} depuis le début`);
+  });
+  if (d.tracked_since) {
+    card.append(el("p", { className: "muted", text: `Valeur suivie depuis le ${formatDate(d.tracked_since)}.` }));
+  }
+  return card;
+}
+
+/** Positions (masquer un jeton, nommer un validateur ; titres en Bourse) du relevé qui donne la valeur affichée. */
+async function placePositions(ctx, d) {
+  if (!hasTab(ctx, "banque")) return null;
+  const past = d.as_of < localToday();
+  let body;
+  try {
+    const { wallets } = await ctx.api.get("/tabs/banque/wallets", { at: d.as_of });
+    const wallet = wallets.find((w) => w.id === d.place.id);
+    if (!wallet) return null;
+    body = past && !wallet.positions.length ? emptyNote("Aucun relevé à cette date.") : positionsBlock(wallet, ctx);
+  } catch (e) {               // les positions ne doivent jamais empêcher l'affichage de la page
+    if (e.status === 401) throw e;
+    body = el("p", { className: "error", attrs: { role: "alert" }, text: `Positions indisponibles : ${e.message}` });
+  }
+  return section(`Positions${past ? ` au ${formatDate(d.as_of)}` : ""}`, body);
+}
+
+function placeOperations(ctx, d) {
+  const { operations, operations_total: total, place } = d;
+  if (place.category_id === null) {
+    return section("Versements et retraits", emptyNote("Aucune catégorie d'épargne n'est rattachée à ce placement."));
+  }
+  const rows = operations.map((o) => el("tr", {},
+    el("td", { text: formatDate(o.date) }),
+    el("td", { className: "place-label", text: shortLabel(o.label), title: o.label }),
+    el("td", { className: "muted", text: o.account }),
+    el("td", { className: "num" }, amount(o.amount, "savings"))));
+  return section(operations.length < total ? `Versements et retraits (${operations.length} sur ${total}, les plus récents)`
+    : `Versements et retraits (${total})`,
+  rows.length ? el("div", { className: "table-wrap scroll-x" }, el("table", { className: "data-table" },
+    el("thead", {}, el("tr", {}, ["Date", "Opération", "Compte", "Montant"].map((h, i) =>
+      el("th", { scope: "col", className: i === 3 ? "num" : "", text: h })))),
+    el("tbody", {}, rows))) : emptyNote("Aucun versement repéré dans vos relevés."),
+  hasTab(ctx, "categories") ? el("p", { className: "muted" }, "Un versement manque ou est de trop ? Changez sa catégorie : ",
+    el("button", { type: "button", className: "link", text: "ouvrir la catégorie",
+      on: { click: () => ctx.navigate("categories", { id: String(place.category_id) }) } })) : null);
+}
+
+async function placePage(container, ctx, placeId) {
+  const back = el("button", { type: "button", className: "link", text: "← Tous les placements",
+    on: { click: () => ctx.navigate("epargne") } });
+  let d;
+  try {
+    d = await ctx.api.get(`/tabs/epargne/place/${placeId}`, { start: ctx.period.from, end: ctx.period.to });
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    container.replaceChildren(back, section("Placement introuvable", el("p", { text: "Il a peut-être été retiré." })));
+    return;
+  }
+  const positions = await placePositions(ctx, d);
+  const { place } = d;
+  const refresh = place.kind === "wallet" ? cryptoRefresh([place], ctx)
+    : hasTab(ctx, "banque") && place.provider === "traderepublic" ? marketRefresh(ctx) : null;
+  container.replaceChildren(...[
+    el("div", { className: "cat-header" }, back,
+      el("div", { className: "wallets-head" },
+        el("div", {}, el("h2", { text: place.name }), el("p", {}, freshness(place, d.as_of), " ", reconnectLink(place, ctx))),
+        refresh),
+      takeMarketNotice(ctx)),
+    placeTiles(place), placeCurve(d), positions, placeOperations(ctx, d),
+  ].filter(Boolean));
+}
+
 export async function render(container, ctx) {
+  if (/^\d+$/.test(ctx.params.place || "")) {
+    await placePage(container, ctx, ctx.params.place);
+    return;
+  }
   const d = await ctx.api.get("/tabs/epargne/dashboard", { start: ctx.period.from, end: ctx.period.to });
   if (!d.places.length) {
     container.replaceChildren(welcome(ctx), flowsSection(ctx));
     return;
   }
-  const detail = await walletDetail(ctx, d.places);
   container.replaceChildren(...[
     dashboardTiles(d),
     el("div", { className: "grid-2 dash-cols" }, allocationCard(d), evolutionCard(d)),
     placesBlocks(d, ctx),
-    detail,
     cryptoSection(d, ctx),
     flowsSection(ctx),
   ].filter(Boolean));
-  if (detail && revealDetail) {
-    detail.tabIndex = -1;
-    detail.focus({ preventScroll: true });
-    detail.scrollIntoView({ block: "start" });
-  }
-  revealDetail = false;
 }

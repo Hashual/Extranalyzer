@@ -73,7 +73,8 @@ def summary(conn: Annotated[sqlite3.Connection, Depends(get_conn)], s: Annotated
 
 
 # Champs en centimes du tableau de bord ; les compteurs (count, unknown_count, ...) restent des entiers.
-_CENTS = {"value", "change", "deposited", "gap", "compared_value", "savings", "crypto", "market"}
+_CENTS = {"value", "change", "deposited", "gap", "compared_value", "savings", "crypto", "market", "deposited_period",
+          "market_change", "amount"}
 
 
 def _euros(node, key=None):
@@ -92,6 +93,15 @@ def _today() -> date:
 def dashboard(conn: Annotated[sqlite3.Connection, Depends(get_conn)], s: Annotated[Scope, Depends(scope)]):
     """Avoirs de tous les comptes d'épargne et portefeuilles ; le sélecteur de comptes est ignoré."""
     return to_jsonable(_euros(holdings.dashboard(conn, s.period, _today())))
+
+
+@router.get("/place/{wallet_id}")
+def place(wallet_id: int, conn: Annotated[sqlite3.Connection, Depends(get_conn)], s: Annotated[Scope, Depends(scope)]):
+    """Page d'un portefeuille ou d'un compte boursier : valeur et net versé jour par jour, versements."""
+    detail = holdings.wallet_detail(conn, wallet_id, s.period, _today())
+    if detail is None:
+        raise HTTPException(404, "placement introuvable")
+    return to_jsonable(_euros(detail))
 
 
 class BalanceBody(BaseModel):

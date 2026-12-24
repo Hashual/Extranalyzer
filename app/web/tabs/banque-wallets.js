@@ -133,10 +133,19 @@ function assetRows(parts) {
   return [row(label, quantityText(total), priceText(first), valueText(total), toggle), ...details];
 }
 
-/** Avoirs d'un compte Kraken, regroupés par actif (même clé `mint`) : actif, quantité, prix, valeur, placement. */
-function krakenPositions(wallet) {
+/** Jetons masqués, hors du total : repliés à part, avec « Réafficher ». */
+function hiddenPositions(hidden, ctx) {
+  if (!hidden.length) return null;
+  return el("details", {}, el("summary", { text: `Masqués, hors du total (${hidden.length})` }),
+    el("div", { className: "table-wrap scroll-x" }, el("table", { className: "data-table wallet-table" },
+      head(["Position", "Quantité", "Prix", "Valeur", ""]), el("tbody", {}, hidden.map((p) => tokenRow(p, true, ctx))))));
+}
+
+/** Avoirs d'un compte Kraken, regroupés par actif (même clé `mint`) : actif, quantité, prix, valeur, placement.
+ * Une crypto masquée depuis un portefeuille Solana l'est aussi ici : son total ne la compte pas. */
+function krakenPositions(wallet, ctx) {
   const groups = new Map();
-  for (const p of wallet.positions) {
+  for (const p of wallet.positions.filter((x) => !x.hidden)) {
     const key = p.mint || p.symbol || "?";
     groups.set(key, [...(groups.get(key) || []), p]);
   }
@@ -144,9 +153,11 @@ function krakenPositions(wallet) {
     : parts.reduce((sum, p) => sum + Number(p.value_eur || 0), 0));
   const ranked = [...groups.values()].toSorted((a, b) =>
     (value(a) === null) - (value(b) === null) || (value(b) || 0) - (value(a) || 0));
-  return el("div", { className: "table-wrap scroll-x" },
-    el("table", { className: "data-table wallet-table" }, head(["Actif", "Quantité", "Prix", "Valeur", ""]),
-      el("tbody", {}, ranked.flatMap(assetRows))));
+  return el("div", {},
+    ranked.length ? el("div", { className: "table-wrap scroll-x" },
+      el("table", { className: "data-table wallet-table" }, head(["Actif", "Quantité", "Prix", "Valeur", ""]),
+        el("tbody", {}, ranked.flatMap(assetRows)))) : emptyNote("Toutes les positions sont masquées."),
+    hiddenPositions(wallet.positions.filter((p) => p.hidden), ctx));
 }
 
 /** Titres d'un compte Trade Republic (PEA, compte-titres) : nom et ISIN, quantité, cours, valeur. Pas de « Masquer ». */
@@ -167,7 +178,7 @@ function securitiesPositions(wallet) {
 /** Détail des positions d'un portefeuille (avec « Masquer » et « Nommer ») : affiché dans l'onglet Épargne. */
 export function positionsBlock(wallet, ctx) {
   if (!wallet.positions.length) return emptyNote("Aucune position relevée pour l'instant : actualisez.");
-  if (wallet.provider === "kraken") return krakenPositions(wallet);
+  if (wallet.provider === "kraken") return krakenPositions(wallet, ctx);
   if (wallet.provider === "traderepublic") return securitiesPositions(wallet);
   const visible = wallet.positions.filter((p) => !p.hidden);
   const hidden = wallet.positions.filter((p) => p.hidden);
@@ -187,8 +198,7 @@ export function positionsBlock(wallet, ctx) {
     ]),
     unpriced.length ? el("details", {}, el("summary", { text: `${unpriced.length} position(s) sans valeur` }),
       table(unpriced.map((p) => tokenRow(p, false, ctx)))) : null,
-    hidden.length ? el("details", {}, el("summary", { text: `Masqués (${hidden.length})` }),
-      table(hidden.map((p) => tokenRow(p, true, ctx)))) : null);
+    hiddenPositions(hidden, ctx));
 }
 
 /** Gestion seulement : la valeur et les positions se lisent dans l'onglet Épargne. */

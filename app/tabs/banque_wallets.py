@@ -1,6 +1,6 @@
 """Portefeuilles Solana : section de l'onglet Connexions (suivi en lecture seule, valeurs en euros)."""
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -88,8 +88,8 @@ def _exact(value):
 
 
 @router.get("")
-def list_wallets(request: Request, conn: Annotated[sqlite3.Connection, Depends(get_conn)]):
-    data = wallets.overview(conn)
+def list_wallets(request: Request, conn: Annotated[sqlite3.Connection, Depends(get_conn)], at: date | None = None):
+    data = wallets.overview(conn, at)
     for wallet in data["wallets"]:
         for position in wallet["positions"]:
             position["amount"] = _exact(position["amount"])
