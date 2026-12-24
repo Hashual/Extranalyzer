@@ -6,7 +6,7 @@ import { fillIcons, icon } from "./icons.js";
 import { comparePeriod, isPeriod, localToday, monthRange, periodKind, periodLabel, quarterRange, shiftPeriod,
   shortcutAnchor, yearRange } from "./period.js";
 import { hideAll, isKindVisible, KINDS, onPrivacyChange, setKindVisible, toggleHideAll } from "./privacy.js";
-import { el, formatDate, visuallyHidden } from "./ui.js";
+import { el, formatDate, money, visuallyHidden } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
 const RESERVED = new Set(["tab", "from", "to", "cmp", "acc"]);
@@ -78,10 +78,18 @@ function normalized(route) {
 
 // --- Toasts ------------------------------------------------------------------------------------
 
-/** Notification ; un bouton la ferme (accessible au clavier), les durables restent jusqu'à ce clic. */
+const TOAST_LINES = 5;                       // au-delà (dépôt de nombreux fichiers), la suite est repliée
+
+/**
+ * Notification ; un bouton la ferme (accessible au clavier), les durables restent jusqu'à ce clic. Le conteneur est
+ * une zone annoncée (aria-live) : seule une erreur a en plus son propre rôle, plus pressant.
+ */
 function toast(lines, kind = "info", duration = 8000) {
-  const box = el("div", { className: `toast ${kind}`, attrs: { role: kind === "error" ? "alert" : "status" } },
-    el("div", { className: "toast-body" }, [].concat(lines).map((line) => el("p", { text: line }))));
+  const texts = [].concat(lines).map((line) => el("p", { text: line }));
+  const rest = texts.length > TOAST_LINES + 1 ? texts.splice(TOAST_LINES) : [];
+  const box = el("div", { className: `toast ${kind}`, attrs: kind === "error" ? { role: "alert" } : {} },
+    el("div", { className: "toast-body" }, texts,
+      rest.length ? el("details", {}, el("summary", { text: `${rest.length} autres lignes` }), rest) : null));
   const close = () => box.remove();
   box.append(el("button", { type: "button", className: "toast-close icon-button", on: { click: close } },
     icon("close"), visuallyHidden("Fermer la notification")));
@@ -92,7 +100,7 @@ function toast(lines, kind = "info", duration = 8000) {
 
 const SECTION_STATUS = {
   ok: (s) => `${s.tx_count} opération(s) importée(s)`,
-  error: (s) => `en erreur (écart ${s.gap} €)${s.message ? " : " + s.message : ""}`,
+  error: (s) => `en erreur${s.message ? ` : ${s.message}` : s.gap ? ` (écart de ${money(s.gap, "balance")})` : ""}`,
   conflict: () => "diffère d'un relevé déjà importé : à trancher dans l'onglet Relevés",
   superseded: () => "déjà importé, rien de nouveau",
 };
@@ -249,12 +257,22 @@ function renderPeriod(route) {
     button.setAttribute("aria-pressed", String(button.dataset.shortcut === kind));
   }
 
-  $("accounts-list").replaceChildren(...(state.meta?.accounts || []).map((account) =>
-    el("label", { className: "check" },
-      // Sans sélection explicite : vue par défaut de l'API = comptes courants.
-      el("input", { type: "checkbox", name: "acc", value: account.id,
-                    checked: route.acc.length ? route.acc.includes(account.id) : account.kind === "checking" }),
-      ` ${account.label} ••${account.number_tail}`)));
+  renderAccounts(route);
+}
+
+/** Cases des comptes : reconstruites seulement si la liste change, pour garder le focus d'une case à l'autre. */
+function renderAccounts(route) {
+  const list = $("accounts-list");
+  const accounts = state.meta?.accounts || [];
+  const signature = JSON.stringify(accounts.map((a) => [a.id, a.label, a.number_tail]));
+  if (list.dataset.signature !== signature) {
+    list.dataset.signature = signature;
+    list.replaceChildren(...accounts.map((account) => el("label", { className: "check" },
+      el("input", { type: "checkbox", name: "acc", value: account.id }), ` ${account.label} ••${account.number_tail}`)));
+  }
+  // Sans sélection explicite : vue par défaut de l'API = comptes courants.
+  const shown = new Set(route.acc.length ? route.acc : accounts.filter((a) => a.kind === "checking").map((a) => a.id));
+  for (const box of list.querySelectorAll("input")) box.checked = shown.has(Number(box.value));
 }
 
 function renderBar(route) {
@@ -321,10 +339,12 @@ function setupBar() {
 
   $("compare").addEventListener("change", (event) => updateRoute({ cmp: event.target.value }));
 
-  $("accounts-list").addEventListener("change", () => {
+  $("accounts-list").addEventListener("change", (event) => {
     // Sélection explicite, même si tout est coché (sinon retour à la vue « comptes courants »).
     const checked = [...$("accounts-list").querySelectorAll("input:checked")].map((b) => Number(b.value));
-    updateRoute({ acc: checked });
+    $("accounts-note").textContent = checked.length ? "" : "Au moins un compte doit rester affiché.";
+    if (checked.length) updateRoute({ acc: checked });
+    else event.target.checked = true;
   });
 
   // La pastille compte toutes les opérations à classer : elle ouvre l'onglet sur toute la plage de
@@ -340,10 +360,16 @@ function setupBar() {
   $("bank-alert").addEventListener("click", () => navigate("banque"));
 
   $("logout").addEventListener("click", async () => {
+    let failed = false;
     try {
       await api.post("/logout");
-    } finally {
-      showLogin();
+    } catch (error) {
+      failed = !(error instanceof ApiError && error.status === 401);
+    }
+    showLogin();          // les comptes quittent l'écran dans tous les cas
+    if (failed) {
+      $("login-error").textContent = "Déconnexion non enregistrée : le serveur ne répond pas. La session reste ouverte "
+        + "sur cet appareil ; reconnectez-vous puis déconnectez-vous pour la fermer.";
     }
   });
 
@@ -566,10 +592,12 @@ async function renderCurrent() {
     api,
     navigate,
     refresh,
+    toast,
   };
-  // Nouvel onglet ou nouvelle page d'une liste, à la demande de l'utilisateur : retour en haut (« Précédent » laisse
-  // le navigateur retrouver sa position).
-  if (userNavigation && (changedTab || lastRoute?.params.page !== route.params.page)) window.scrollTo(0, 0);
+  // Nouvel onglet, nouvelle fiche ou nouvelle page d'une liste, à la demande de l'utilisateur : retour en haut
+  // (« Précédent » laisse le navigateur retrouver sa position).
+  const changedView = changedTab || JSON.stringify(lastRoute?.params) !== JSON.stringify(route.params);
+  if (userNavigation && changedView) window.scrollTo(0, 0);
   const timer = setTimeout(() => { if (token === state.renderToken) showLoading(changedTab); }, LOADING_DELAY);
   container.setAttribute("aria-busy", "true");
   try {
@@ -581,8 +609,9 @@ async function renderCurrent() {
     if (userNavigation && token === state.renderToken) $("content").focus({ preventScroll: true });
   } catch (error) {
     if (token !== state.renderToken || (error instanceof ApiError && error.status === 401)) return;
-    container.replaceChildren(el("p", { className: "error", attrs: { role: "alert" },
-      text: `Impossible d'afficher l'onglet : ${error.message}` }));
+    container.replaceChildren(el("div", { className: "card failure" },
+      el("p", { className: "error", attrs: { role: "alert" }, text: `Impossible d'afficher l'onglet : ${error.message}` }),
+      el("button", { type: "button", text: "Réessayer", on: { click: () => renderCurrent() } })));
   } finally {
     clearTimeout(timer);
     if (token === state.renderToken) {
@@ -602,7 +631,9 @@ function showLogin() {
   document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
   ["menu", "period-panel", "privacy-menu"].forEach((id) => closePopover($(id)));
   $("app").hidden = true;
+  $("boot").hidden = true;
   $("tab-container").replaceChildren();
+  $("login-error").textContent = "";
   $("login").hidden = false;
   $("password").value = "";
   $("password").focus();
@@ -611,6 +642,7 @@ function showLogin() {
 async function showApp() {
   [state.tabs, state.meta] = await Promise.all([api.get("/tabs"), api.get("/meta")]);
   $("login").hidden = true;
+  $("boot").hidden = true;
   $("app").hidden = false;
   buildTabs();
   await renderCurrent();
@@ -636,7 +668,22 @@ function setupLogin() {
   });
 }
 
+/** Premier affichage ; si le serveur ne répond pas (Pi arrêté, VPN coupé), le dire et proposer de réessayer. */
+async function boot() {
+  $("boot-message").textContent = "Connexion au serveur…";
+  $("boot-retry").hidden = true;
+  try {
+    await showApp();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) return;      // écran de connexion déjà affiché
+    $("boot-message").textContent = "Le serveur ne répond pas. Vérifiez qu'il est allumé et que votre VPN est actif. "
+      + `(${error.message})`;
+    $("boot-retry").hidden = false;
+  }
+}
+
 fillIcons();
+$("boot-retry").addEventListener("click", boot);
 setUnauthorizedHandler(showLogin);
 setupLogin();
 setupBar();
@@ -648,6 +695,4 @@ window.addEventListener("hashchange", () => renderCurrent());
 window.addEventListener("unhandledrejection", (event) => {
   if (event.reason instanceof StaleRender) event.preventDefault();      // sans conséquence : page déjà remplacée
 });
-showApp().catch((error) => {
-  if (!(error instanceof ApiError && error.status === 401)) toast(`Chargement impossible : ${error.message}`, "error", 0);
-});
+boot();

@@ -17,7 +17,7 @@
     --text: #1d2330;
     --muted: #5f6b7a;
     --border: #d9dee5;
-    --control-border: #8a94a3;        /* bord des champs : contraste ≥ 3:1 sur la surface */
+    --control-border: #828c9b;        /* bord des champs : contraste ≥ 3:1 sur la surface et sur le fond */
     /* Textes colorés : contraste ≥ 4,5:1 sur la surface et sur le fond de page. */
     --accent: #2563d4;
     --accent-text: #ffffff;
@@ -228,6 +228,16 @@
     & .error { margin: 0; }
     & .error:empty { display: none; }
   }
+
+  /* Attente du serveur : n'apparaît que si elle dure, pour ne pas clignoter à chaque ouverture. */
+  .boot {
+    animation: boot-in 200ms 500ms both;
+
+    & .login-card { align-items: center; text-align: center; }
+    & p { margin: 0; }
+  }
+
+  @keyframes boot-in { from { opacity: 0; } }
 
   .logo {
     flex: none;
@@ -651,7 +661,6 @@
     .toasts { inset-block-end: calc(4rem + env(safe-area-inset-bottom)); }
 
     /* 16 px minimum (1rem), ou plus si le conteneur grossit : sinon iOS zoome à chaque champ touché. */
-    :is(input, select) { font-size: max(1rem, 1em); }
   }
 
   /* Téléphone : la barre tient sur une ligne, la période prend la place libre. */
@@ -930,6 +939,8 @@
     }
   }
 
+  .failure .error { margin-block-start: 0; }
+
   details.card > summary,
   details > summary { cursor: pointer; }
 
@@ -1172,6 +1183,7 @@
     margin-block-end: var(--space-m);
 
     & input[type="search"] { flex: 1 1 14rem; }
+    & input:is([type="text"], [type="password"], [type="email"]) { flex: 0 1 18rem; min-inline-size: min(14rem, 100%); }
     & select { flex: 0 1 auto; min-inline-size: 0; }
   }
 
@@ -1377,6 +1389,9 @@
     flex-direction: column;
     gap: var(--space-m);
     inline-size: min(26rem, calc(100vw - 2rem));
+    max-block-size: calc(100dvh - 6rem - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .toast {
@@ -1708,6 +1723,9 @@
 
   .cat-detail { min-inline-size: 0; }
 
+  /* Côte à côte, le retour à la liste est inutile ; empilés (écran étroit), l'un remplace l'autre. */
+  .cat-back { display: none; }
+
   .cat-header {
     margin-block-end: 0.75rem;
 
@@ -1904,8 +1922,10 @@
     .tile { padding: 0.6rem 0.7rem; }
     .tile-value { font-size: 1.15rem; overflow-wrap: anywhere; }
     .split, .breakdown { grid-template-columns: minmax(0, 1fr); }
+    .split.has-choice > .cat-list, .split:not(.has-choice) > .cat-detail { display: none; }
+    .cat-back { display: block; margin-block-end: 0.6rem; }
     .breakdown .chart-donut { block-size: 200px; }
-    .filters input[type="search"] { flex-basis: 100%; }
+    .filters input:is([type="search"], [type="text"], [type="password"], [type="email"]) { flex: 1 1 100%; }
     .filters select { flex: 1 1 8rem; }
     .spark { inline-size: 3.2rem; block-size: 1.2rem; }
   }
@@ -1917,6 +1937,11 @@
 
 /* --- Utilitaires ------------------------------------------------------------------------------------ */
 @layer utilities {
+  /* Sous 16 px, iOS agrandit la page à chaque champ touché, puis la laisse décalée. */
+  @media (pointer: coarse) {
+    :is(input, select, textarea) { font-size: max(1rem, 1em); }
+  }
+
   /* Masqué à l'écran, lu par les lecteurs d'écran (et focalisable pour un champ). */
   .visually-hidden {
     position: absolute;
@@ -2003,6 +2028,76 @@
   .plain-list .link.label { padding: 0; text-align: start; color: var(--text); }
 
   .budget-edit input[type="text"] { inline-size: 6.5rem; text-align: end; }
+
+  /* Cadre étroit : le champ à remplir reste en face du nom, les repères passent dessous. */
+  @container table (width < 36rem) {
+    .budget-edit {
+      &, & tbody, & td { display: block; }
+      & thead { display: none; }
+
+      & tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 0.1rem 0.75rem;
+        padding-block: 0.55rem;
+        border-block-end: 1px solid var(--border);
+      }
+
+      & td { padding: 0; border: none; text-align: start; }
+      & .name { font-weight: 600; }
+      & .field { grid-area: 1 / 2 / span 3; align-self: center; white-space: nowrap; }
+      & [data-label] { font-size: var(--text-s); }
+      & .empty { display: none; }
+      & [data-label]::before { content: attr(data-label) " : "; }
+    }
+  }
+
+  /* Positions d'un portefeuille : le nom et la valeur d'abord, « quantité × prix » dessous. */
+  @container table (width < 36rem) {
+    .wallet-table {
+      min-inline-size: 0;
+
+      &, & tbody, & td { display: block; }
+      & thead, & td:empty, & .empty { display: none; }
+
+      & tr:not([hidden]) {
+        display: grid;
+        grid-template-columns: auto auto minmax(0, 1fr) auto;
+        gap: 0.15rem 0.35rem;
+        padding-block: 0.6rem;
+        border-block-end: 1px solid var(--border);
+      }
+
+      & td { padding: 0; border: none; text-align: start; }
+      & td:nth-child(1) { grid-area: 1 / 1 / auto / 4; min-inline-size: 0; overflow-wrap: anywhere; }
+      & td:nth-child(4) { grid-area: 1 / 4; font-weight: 600; text-align: end; }
+      & td:is(:nth-child(2), :nth-child(3)) { grid-row: 2; color: var(--muted); font-size: var(--text-s); }
+      & td:nth-child(3)::before { content: "× "; }
+      & td:nth-child(5) { grid-area: 2 / 3 / auto / -1; justify-self: end; font-size: var(--text-s); }
+      & .position-part { padding-inline-start: 1rem; }
+    }
+  }
+
+  /* Rayons de courses : la liste de choix, seul réglage utile, prend toute la largeur sous le nom. */
+  @container table (width < 32rem) {
+    .aisle-table {
+      &, & tbody, & td { display: block; }
+      & thead { display: none; }
+
+      & tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 0.25rem 0.6rem;
+        padding-block: 0.6rem;
+        border-block-end: 1px solid var(--border);
+      }
+
+      & td { padding: 0; border: none; }
+      & td:nth-child(2) { color: var(--muted); font-size: var(--text-s); }
+      & td:nth-child(3) { grid-column: 1 / -1; }
+      & select { inline-size: 100%; }
+    }
+  }
   .budget-history { margin-block-start: 0.8rem; }
 
   .budget-quiz {

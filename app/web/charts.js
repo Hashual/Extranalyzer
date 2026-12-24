@@ -62,8 +62,14 @@ function releaseDetached() {
   }
 }
 
-/** Crée le graphique `config` dans `host` (élément de taille fixée par le CSS, classe .chart). */
-export function mountChart(host, config) {
+/** Pointeur grossier (doigt) : une part de graphique ne s'ouvre pas au toucher, qui sert d'abord à lire l'infobulle. */
+export const isTouch = () => window.matchMedia("(pointer: coarse)").matches;
+
+/**
+ * Crée le graphique `config` dans `host` (élément de taille fixée par le CSS, classe .chart). `label` le nomme pour les
+ * lecteurs d'écran, sans montant (il ignorerait le masquage).
+ */
+export function mountChart(host, config, label = "Graphique") {
   releaseDetached();
   const previous = byHost.get(host);
   if (previous) {
@@ -72,6 +78,8 @@ export function mountChart(host, config) {
   }
   applyTheme();
   const canvas = document.createElement("canvas");
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", label);
   host.replaceChildren(canvas);
   const chart = new Chart(canvas, {
     ...config,

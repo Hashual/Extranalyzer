@@ -12,6 +12,8 @@ const MATCHES = [
 ];
 const DIRECTIONS = [["", "débit ou crédit"], ["debit", "débit"], ["credit", "crédit"]];
 
+const newRule = { open: false, draft: undefined };      // règle en cours de saisie, gardée d'un rafraîchissement à l'autre
+
 function options(pairs, selected, label) {
   const select = el("select", { attrs: { "aria-label": label } },
     pairs.map(([value, text]) => el("option", { value, text })));
@@ -72,7 +74,7 @@ async function showPreview(ctx, box, body) {
 }
 
 function newRuleCard(meta, ctx) {
-  const { fields, read } = ruleFields(meta);
+  const { fields, read } = ruleFields(meta, newRule.draft);
   const error = el("p", { className: "error", attrs: { role: "alert" } });
   const box = previewBox();
   const previewButton = el("button", { type: "button", text: "Aperçu" });
@@ -88,13 +90,20 @@ function newRuleCard(meta, ctx) {
     add.disabled = true;
     try {
       await ctx.api.post("/tabs/regles", body);
+      newRule.draft = undefined;
       await ctx.refresh();
     } catch (e) {
       error.textContent = `Ajout impossible : ${e.message}`;
       add.disabled = false;
     }
   });
-  return el("details", { className: "card" }, el("summary", { text: "Nouvelle règle" }),
+  const keep = () => { newRule.draft = read(); };
+  for (const field of Object.values(fields)) {
+    field.addEventListener("input", keep);
+    field.addEventListener("change", keep);
+  }
+  return el("details", { className: "card", open: newRule.open,
+    on: { toggle: (event) => { newRule.open = event.target.open; } } }, el("summary", { text: "Nouvelle règle" }),
     el("p", { className: "muted",
               text: "Une nouvelle règle classe les opérations encore à classer. La priorité la plus haute l'emporte ; " +
                     "laissée vide, elle dépend de la précision du motif." }),

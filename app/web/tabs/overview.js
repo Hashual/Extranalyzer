@@ -1,6 +1,6 @@
 // Onglet « Vue d'ensemble » : tuiles de totaux (avec leur tendance sur un an), dépenses par catégorie (anneau et
 // barres), évolution mensuelle, plus grosses hausses, prochaines échéances.
-import { cssVar, hatch, mountChart, palette, SERIES } from "../charts.js";
+import { cssVar, hatch, isTouch, mountChart, palette, SERIES } from "../charts.js";
 import { periodLabel } from "../period.js";
 import { isMasked, MASK } from "../privacy.js";
 import { svgEl } from "../svg.js";
@@ -127,7 +127,7 @@ function donut(ctx, host, parts) {
         tooltip: { callbacks: { label: (item) => `${item.label} : ${money(item.raw, "expense")}` } },
       },
       onClick: (_event, elements) => {
-        const category = elements.length ? parts[elements[0].index].category : null;
+        const category = elements.length && !isTouch() ? parts[elements[0].index].category : null;
         const open = category && categoryLink(ctx, category);
         if (open) open();
       },

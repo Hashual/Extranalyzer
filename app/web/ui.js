@@ -138,7 +138,8 @@ let dialogCount = 0;
  * la valeur saisie (ou "" sans champ) si l'utilisateur valide, null s'il annule.
  */
 function openDialog({ message, input = null, confirmLabel, cancelLabel = "Annuler", danger = false }) {
-  const { promise, resolve } = Promise.withResolvers();
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });      // Promise.withResolvers manque avant iOS 17.4
   const textId = `dialog-${++dialogCount}-text`;
   const text = input
     ? el("label", { id: textId, htmlFor: input.id, className: "dialog-message", text: message })

@@ -26,7 +26,7 @@ function account(s) {
 }
 
 function sectionNote(s) {
-  if (s.status === "error") return s.message || "écart de réconciliation";
+  if (s.status === "error") return s.message || (s.gap ? `écart de ${money(s.gap, "balance")}` : "écart de réconciliation");
   if (s.status === "conflict" && !s.other_ok) {
     return "Aucune version de ce relevé n'est retenue (la précédente a été supprimée).";
   }
@@ -43,8 +43,8 @@ function conflictActions(s, ctx, error) {
       : accept
         ? `Remplacer les opérations de ${where} par cette nouvelle version ?`
         : `Garder la version déjà importée de ${where} et écarter celle-ci ?`;
-    if (!(await confirmDialog(question))) return;
-    button.disabled = true;
+    if (!(await confirmDialog(question, { confirmLabel: button.textContent }))) return;
+    replace.disabled = keep.disabled = true;
     error.textContent = "";
     try {
       const result = await ctx.api.post(`/sections/${s.id}/resolve`, { accept });
@@ -53,7 +53,7 @@ function conflictActions(s, ctx, error) {
       await ctx.refresh();
     } catch (e) {
       error.textContent = `Action impossible : ${e.message}`;
-      button.disabled = false;
+      replace.disabled = keep.disabled = false;
     }
   };
   const replace = el("button", { type: "button", className: "primary", text: s.other_ok ? "Remplacer" : "Importer" });
@@ -111,7 +111,7 @@ function deleteAction(doc, ctx) {
 `
       + "Le PDF conservé est effacé. Vos reclassements manuels sont gardés : ils se ré-appliqueront "
       + "si vous réimportez ce relevé.";
-    if (!(await confirmDialog(question))) return;
+    if (!(await confirmDialog(question, { confirmLabel: "Supprimer le relevé", danger: true }))) return;
     button.disabled = true;
     error.textContent = "";
     try {

@@ -2,7 +2,7 @@
 // évolution, cartes par endroit ; les flux de la période (versements, retraits, net) sont dans une section repliable.
 // Les avoirs passent par money(…, "balance") et les flux par money(…, "savings") : tout suit le masquage.
 import { cssVar, mountChart, palette } from "../charts.js";
-import { amount, confirmDialog, el, emptyNote, formatDate, formatMonth, hasTab, money, moneyRound, promptDialog,
+import { amount, confirmDialog, el, emptyNote, formatDate, hasTab, money, moneyRound, monthLabels, promptDialog,
   scopeParams, section, signedMoney } from "../ui.js";
 import { isMasked, MASK } from "../privacy.js";
 import { positionsBlock } from "./banque-wallets.js";
@@ -15,6 +15,7 @@ const PCT = new Intl.NumberFormat("fr-FR", { style: "percent", maximumFractionDi
 let allocationView = "by_place";        // choix de l'anneau, gardé d'un rafraîchissement à l'autre
 let flowsOpen = false;                  // section « Mouvements de la période » dépliée ou non
 let openWallet = null;                  // portefeuille ou compte boursier dont les positions sont dépliées (id)
+let revealDetail = false;               // positions qui viennent d'être demandées : la page défile jusqu'à elles
 let marketNotice = null;                // échec du bouton « Actualiser » de la Bourse, affiché après le rechargement
 
 const TR_API = "/tabs/banque/traderepublic";
@@ -158,7 +159,7 @@ function allocationCard(d) {
           borderColor: cssVar("--surface"), borderWidth: 2 }] },
       options: { plugins: { legend: { display: false },
         tooltip: { callbacks: { label: (item) => `${item.label} : ${money(item.raw, "balance")}` } } } },
-    });
+    }, `Répartition de l'épargne ${allocationView === "by_place" ? "par endroit" : "par actif"} (parts dans la liste)`);
     legend.replaceChildren(...slices.map((s, i) => el("li", {},
       swatch(colors[i]),
       el("span", { className: "legend-name", text: s.name }),
@@ -202,7 +203,7 @@ function evolutionCard(d) {
             tooltip: { callbacks: { title: (items) => formatDate(d.series[items[0].dataIndex].date),
               label: (item) => `${item.dataset.label} : ${item.raw === null ? "—" : money(item.raw, "balance")}` } } },
         },
-      });
+      }, "Évolution de l'épargne : livrets, crypto et Bourse cumulés");
     });
   }
   if (d.crypto.tracked_since) {
@@ -220,7 +221,7 @@ function placeCard(p, ctx) {
   const wallet = isWallet(p);
   const canDetail = wallet && hasTab(ctx, "banque");
   const open = wallet && openWallet === p.id;
-  const toggleDetail = () => { openWallet = open ? null : p.id; ctx.refresh(); };
+  const toggleDetail = () => { openWallet = open ? null : p.id; revealDetail = !open; ctx.refresh(); };
   const target = wallet ? (canDetail ? toggleDetail : null)
     : p.category_id !== null && hasTab(ctx, "categories") ? () => ctx.navigate("categories", { id: p.category_id })
       : null;
@@ -317,6 +318,12 @@ function marketSection(markets, cards, toConnections, ctx) {
       : el("p", { className: "muted" }, "Aucun compte boursier relié. ", toConnections("Relier un compte")));
 }
 
+/** Lien qui ouvre le choix de fichiers du bouton « Déposer un relevé » du menu. */
+function uploadLink(text) {
+  return el("button", { type: "button", className: "link", text,
+    on: { click: () => document.getElementById("upload-input").click() } });
+}
+
 /** Livrets, portefeuilles crypto et comptes boursiers côte à côte, chacun dans son bloc. */
 function placesBlocks(d, ctx) {
   const livrets = d.places.filter((p) => p.kind === "savings");
@@ -327,7 +334,7 @@ function placesBlocks(d, ctx) {
     ? el("button", { type: "button", className: "link", text, on: { click: () => ctx.navigate("banque") } }) : null);
   return el("div", { className: "grid-2 places-cols" },
     section("Livrets", livrets.length ? cards(livrets)
-      : emptyNote("Aucun livret : déposez son relevé PDF avec « Déposer un relevé », dans le menu.")),
+      : el("p", { className: "muted" }, "Aucun livret suivi. ", uploadLink("Déposer un relevé PDF"))),
     section("Crypto", wallets.length ? cards(wallets)
       : el("p", { className: "muted" }, "Aucun portefeuille suivi. ", toConnections("Ajouter un portefeuille"))),
     marketSection(markets, cards, toConnections, ctx));
@@ -447,7 +454,7 @@ function cryptoAllocationCard(d, ctx) {
           borderColor: cssVar("--surface"), borderWidth: 2 }] },
       options: { plugins: { legend: { display: false },
         tooltip: { callbacks: { label: (item) => `${item.label} : ${money(item.raw, "balance")}` } } } },
-    });
+    }, "Répartition des cryptos (parts dans la liste)");
   });
   return card;
 }
@@ -477,7 +484,7 @@ function destinationsTable(ctx, destinations) {
     el("td", { className: "num", text: money(d.deposits, "savings") }),
     el("td", { className: "num", text: money(d.withdrawals, "savings") }),
     el("td", { className: "num" }, amount(d.net, "savings")))));
-  return el("div", { className: "table-wrap" }, el("table", { className: "data-table" }, head, body));
+  return el("div", { className: "table-wrap scroll-x" }, el("table", { className: "data-table" }, head, body));
 }
 
 async function fillFlows(body, ctx) {
@@ -493,7 +500,7 @@ async function fillFlows(body, ctx) {
 
   mountChart(chartHost, {
     data: {
-      labels: data.monthly.map((m) => formatMonth(m.month)),
+      labels: monthLabels(data.monthly.map((m) => m.month)),
       datasets: [
         { type: "bar", label: "Net du mois", data: data.monthly.map((m) => Number(m.net)),
           backgroundColor: cssVar("--chart-2"), order: 2 },
@@ -506,7 +513,7 @@ async function fillFlows(body, ctx) {
       plugins: { legend: { position: "bottom" },
                  tooltip: { callbacks: { label: (item) => `${item.dataset.label} : ${money(item.raw, "savings")}` } } },
     },
-  });
+  }, "Épargne nette de chaque mois et son cumul");
 }
 
 /** Section repliable : les flux ne sont chargés (et les graphiques dimensionnés) qu'à l'ouverture. */
@@ -539,7 +546,7 @@ function welcome(ctx) {
           ? el("button", { type: "button", className: "link", text: "ajouter un portefeuille",
             on: { click: () => ctx.navigate("banque") } })
           : "onglet Connexions"),
-      el("li", { text: "Ou déposez les relevés PDF de vos livrets avec le bouton « Déposer un relevé » du menu." })));
+      el("li", {}, "Ou suivez vos livrets : ", uploadLink("déposer leurs relevés PDF"))));
 }
 
 export async function render(container, ctx) {
@@ -557,4 +564,10 @@ export async function render(container, ctx) {
     cryptoSection(d, ctx),
     flowsSection(ctx),
   ].filter(Boolean));
+  if (detail && revealDetail) {
+    detail.tabIndex = -1;
+    detail.focus({ preventScroll: true });
+    detail.scrollIntoView({ block: "start" });
+  }
+  revealDetail = false;
 }

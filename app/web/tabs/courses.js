@@ -2,6 +2,7 @@
 // avec les débits, rayons à ranger, relève des tickets et dépôt manuel.
 // Paramètres d'onglet : `family=<id>` (détail d'une famille, 0 = à ranger), `receipt=<id>` (fiche d'un ticket),
 // `receipts=<état>` (liste filtrée : to_link, broken, error, pending_parser).
+import { icon } from "../icons.js";
 import { amount, el, emptyNote, formatDate, money, scopeParams, section, setFill, signedMoney } from "../ui.js";
 
 export const id = "courses";
@@ -15,6 +16,9 @@ const LINKS = { auto: "relié auto", manual: "relié à la main", to_link: "à r
                 no_card: "sans débit bancaire" };
 const STATUSES = { error: "en erreur", pending_parser: "en attente de lecteur" };
 const WARN = new Set(["to_link", "broken", "error", "pending_parser"]);
+
+let aislesOpen = false;                 // volet « Rayons et familles » déplié, gardé d'un rangement au suivant
+let lastAisle = null;                   // rayon qui vient d'être rangé : le focus reprend sur le suivant
 
 function badge(receipt) {
   const key = receipt.link || receipt.status;
@@ -30,10 +34,11 @@ function shortDate(iso) {
   return iso ? formatDate(iso.slice(0, 10)) : "date inconnue";
 }
 
-function table(heads, rows) {
+function table(heads, rows, className = "") {
   const head = el("thead", {}, el("tr", {}, heads.map((h) =>
     el("th", { scope: "col", className: h.endsWith("#") ? "num" : "", text: h.replace(/#$/, "") }))));
-  return el("div", { className: "table-wrap" }, el("table", { className: "data-table" }, head, el("tbody", {}, rows)));
+  return el("div", { className: "table-wrap scroll-x" },
+    el("table", { className: `data-table ${className}`.trim() }, head, el("tbody", {}, rows)));
 }
 
 function num(node) {
@@ -162,13 +167,14 @@ function deleteAction(ctx, receiptId) {
   const idle = () => zone.replaceChildren(
     el("button", { type: "button", className: "danger", text: "Supprimer ce ticket", on: { click: ask } }), error);
   const confirmDelete = async (event) => {
-    event.currentTarget.disabled = true;
+    const button = event.currentTarget;       // remis à null après le premier await
+    button.disabled = true;
     try {
       await ctx.api.delete(`${BASE}/receipts/${receiptId}`);
       ctx.navigate("courses");      // retour à la liste, dont le résumé est relu
     } catch (e) {
       error.textContent = `Suppression impossible : ${e.message}`;
-      event.currentTarget.disabled = false;
+      button.disabled = false;
     }
   };
   idle();
@@ -234,12 +240,22 @@ async function aislesPanel(ctx) {
     }
   };
   const rows = data.aisles.map((a) => {
-    const select = el("select", { attrs: { "aria-label": `Famille du rayon ${a.name}` } },
+    const select = el("select", { dataset: { aisle: a.id }, attrs: { "aria-label": `Famille du rayon ${a.name}` } },
       el("option", { value: "", text: "À ranger" }),
       data.families.map((f) => el("option", { value: String(f.id), text: f.name })));
-    select.value = a.family_id === null ? "" : String(a.family_id);
-    select.addEventListener("change", () => run(() => ctx.api.post(`${BASE}/aisles/${a.id}`,
-      { family_id: select.value === "" ? null : Number(select.value) })));
+    const current = a.family_id === null ? "" : String(a.family_id);
+    select.value = current;
+    select.addEventListener("change", () => run(async () => {
+      select.disabled = true;
+      try {
+        await ctx.api.post(`${BASE}/aisles/${a.id}`, { family_id: select.value === "" ? null : Number(select.value) });
+      } catch (e) {
+        select.value = current;
+        select.disabled = false;
+        throw e;
+      }
+      lastAisle = a.id;
+    }));
     return el("tr", {}, el("td", { className: "label", text: a.name }), el("td", { text: a.store }),
       el("td", {}, select));
   });
@@ -247,8 +263,9 @@ async function aislesPanel(ctx) {
                              attrs: { "aria-label": "Nom de la nouvelle famille" } });
   const create = el("button", { type: "button", text: "Créer", on: { click: () => name.value.trim() &&
     run(() => ctx.api.post(`${BASE}/families`, { name: name.value })) } });
-  return el("details", { className: "card", id: "courses-aisles" }, el("summary", { text: "Rayons et familles" }),
-    rows.length ? table(["Rayon", "Enseigne", "Famille"], rows) : emptyNote("Aucun rayon lu."),
+  return el("details", { className: "card", id: "courses-aisles", open: aislesOpen,
+    on: { toggle: (event) => { aislesOpen = event.target.open; } } }, el("summary", { text: "Rayons et familles" }),
+    rows.length ? table(["Rayon", "Enseigne", "Famille"], rows, "aisle-table") : emptyNote("Aucun rayon lu."),
     el("div", { className: "actions" }, name, create), error);
 }
 
@@ -260,8 +277,9 @@ async function syncPanel(ctx) {
     message.textContent = "En cours…";
     try {
       await ctx.api.post(path);
+      ctx.toast(done, "success");
       await ctx.refresh();
-      message.textContent = done;
+      return;                                 // l'onglet vient d'être reconstruit
     } catch (e) {
       message.textContent = e.message;
     }
@@ -287,8 +305,7 @@ const OUTCOMES = { stored: "ajouté", slip: "ticket CB enregistré", duplicate: 
 
 function uploadZone(ctx) {
   const results = el("ul", { className: "plain-list", attrs: { role: "status" } });
-  const input = el("input", { type: "file", multiple: true, accept: "application/pdf",
-                              attrs: { "aria-label": "Déposer des tickets PDF" } });
+  const input = el("input", { type: "file", multiple: true, accept: "application/pdf", className: "visually-hidden" });
   input.addEventListener("change", async () => {
     const files = [...input.files];
     if (!files.length) return;
@@ -297,15 +314,18 @@ function uploadZone(ctx) {
       const form = new FormData();
       files.forEach((f) => form.append("files", f));
       const out = await ctx.api.post(`${BASE}/upload`, form);
-      results.replaceChildren(...out.map((r) => el("li", {}, el("span", { className: "label", text: r.name }),
-        el("span", { className: r.outcome === "rejected" ? "error" : "muted",
-                     text: `${OUTCOMES[r.outcome] || r.outcome}${r.message ? ` : ${r.message}` : ""}` }))));
+      const rejected = out.some((r) => r.outcome === "rejected");
+      ctx.toast(out.map((r) => `${r.name} : ${OUTCOMES[r.outcome] || r.outcome}${r.message ? ` (${r.message})` : ""}`),
+        rejected ? "warning" : "success", rejected ? 0 : 8000);
+      results.replaceChildren();
+      if (out.some((r) => r.outcome === "stored" || r.outcome === "slip")) await ctx.refresh();
     } catch (e) {
       results.replaceChildren(el("li", { className: "error", text: `Envoi impossible : ${e.message}` }));
     }
     input.value = "";
   });
-  return section("Déposer des tickets", input, results);
+  return section("Tickets de caisse PDF",
+    el("label", { className: "button button-icon" }, icon("upload"), "Déposer des tickets", input), results);
 }
 
 // --- Rendu ---------------------------------------------------------------------------------------
@@ -321,4 +341,8 @@ export async function render(container, ctx) {
   container.replaceChildren(...[...header(ctx, data),
     section("Par famille", familyBars(ctx, data)), outOfCourses(ctx, data.out_of_courses),
     receiptsList(ctx, list, filter), uploadZone(ctx), aisles, sync].filter(Boolean));
+  if (lastAisle !== null) {
+    container.querySelector(`select[data-aisle="${lastAisle}"]`)?.focus({ preventScroll: true });
+    lastAisle = null;
+  }
 }

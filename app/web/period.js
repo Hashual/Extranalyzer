@@ -25,9 +25,17 @@ export function isDate(text) {
   return utc(y, m, d) === text;
 }
 
-/** Vrai pour deux dates réelles, dans l'ordre. */
+const FIRST_DAY = "1970-01-01";
+const LAST_DAY = "2199-12-31";
+const MAX_DAYS = 50 * 366;
+
+/**
+ * Vrai pour deux dates réelles, dans l'ordre, et plausibles : une année en cours de frappe (« 0202 ») ne lance pas un
+ * calcul sur vingt siècles. Le serveur applique ses propres bornes, un peu plus larges.
+ */
 export function isPeriod(from, to) {
-  return isDate(from) && isDate(to) && from <= to;
+  return isDate(from) && isDate(to) && from <= to && from >= FIRST_DAY && to <= LAST_DAY
+    && daysBetween(from, to) <= MAX_DAYS;
 }
 
 export function addDays(isoDate, n) {

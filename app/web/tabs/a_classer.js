@@ -17,6 +17,11 @@ const MATCHES = [
 ];
 const SIGNS = { debit: "débits", credit: "crédits", mixed: "débits et crédits" };
 
+// Choix pas encore validés, par libellé : classer une ligne, masquer les montants ou finir un import reconstruit la
+// liste, sans perdre ce qui est commencé sur les autres.
+const drafts = new Map();
+let focusRow = null;            // ligne à reprendre après un classement (la suivante a pris la place de la classée)
+
 function categoryPicker(categories) {
   const root = el("select", { attrs: { "aria-label": "Catégorie" } },
     el("option", { value: "", text: "Catégorie…" }),
@@ -41,6 +46,7 @@ function categoryPicker(categories) {
   return {
     nodes: [root, child],
     select,
+    reset: () => { root.value = ""; fillChildren(); },
     value: () => (child.value || root.value ? Number(child.value || root.value) : null),
     onChange: (fn) => [root, child].forEach((s) => s.addEventListener("change", fn)),
   };
@@ -52,7 +58,7 @@ const MIN_BULK_SUPPORT = 2;     // en dessous, une suggestion n'est validée en 
  * Ligne d'un groupe ; renvoie { node, group, picker, bulk } : `bulk()` dit si la validation groupée la prend
  * (une catégorie choisie, et pas une suggestion à moins de 2 opérations similaires laissée telle quelle).
  */
-function groupRow(group, categories, ctx) {
+function groupRow(group, categories, ctx, index) {
   const picker = categoryPicker(categories);
   const createRule = el("input", { type: "checkbox", checked: true });
   const pattern = el("input", { type: "text", value: group.label_norm,
@@ -98,6 +104,24 @@ function groupRow(group, categories, ctx) {
   ruleFields.hidden = !createRule.checked;
   createRule.addEventListener("change", () => { ruleFields.hidden = !createRule.checked; });
 
+  const draft = drafts.get(group.label_norm);
+  if (draft) {
+    picker.reset();
+    if (draft.category !== null) picker.select(draft.category);
+    touched = draft.touched;
+    createRule.checked = draft.createRule;
+    pattern.value = draft.pattern;
+    match.value = draft.match;
+    submit.disabled = picker.value() === null;
+    ruleFields.hidden = !createRule.checked;
+    describe();
+  }
+  const node = el("li", { className: "group-row" });
+  for (const event of ["input", "change"]) {
+    node.addEventListener(event, () => drafts.set(group.label_norm, { category: picker.value(), touched,
+      createRule: createRule.checked, pattern: pattern.value, match: match.value }));
+  }
+
   submit.addEventListener("click", async () => {
     const body = { label_norm: group.label_norm, category_id: picker.value(), create_rule: createRule.checked };
     if (createRule.checked) Object.assign(body, { pattern: pattern.value, match: match.value });
@@ -106,6 +130,8 @@ function groupRow(group, categories, ctx) {
     try {
       const query = new URLSearchParams(scopeParams(ctx)).toString();
       await ctx.api.post(`/tabs/a_classer/classify?${query}`, body);
+      drafts.delete(group.label_norm);
+      focusRow = index;
       await ctx.refresh();          // la ligne disparaît, la pastille de la barre se met à jour
     } catch (e) {
       error.textContent = `Classement impossible : ${e.message}`;
@@ -116,13 +142,13 @@ function groupRow(group, categories, ctx) {
   const dates = group.first_date === group.last_date
     ? formatDate(group.first_date)
     : `${formatDate(group.first_date)} → ${formatDate(group.last_date)}`;
-  const node = el("li", { className: "group-row" },
+  node.append(
     el("div", { className: "group-head" },
       el("div", { className: "group-label" },
         el("strong", { text: shortLabel(group.sample_label), title: group.sample_label }),
         el("span", { className: "muted", text: `${group.count} opération(s), ${SIGNS[group.sign]} · ${dates}` })),
       amount(group.total)),
-    suggestion,
+    ...(suggestion ? [suggestion] : []),
     el("div", { className: "group-actions" }, el("div", { className: "group-picker" }, ...picker.nodes),
       el("label", { className: "check" }, createRule, " Créer une règle"), submit),
     ruleFields, error);
@@ -162,6 +188,7 @@ function acceptAll(rows, ctx) {
     try {
       const query = new URLSearchParams(scopeParams(ctx)).toString();
       await ctx.api.post(`/tabs/a_classer/accept_suggestions?${query}`, { items });
+      for (const { label_norm: label } of items) drafts.delete(label);
       await ctx.refresh();
     } catch (e) {
       error.textContent = `Validation impossible : ${e.message}`;
@@ -207,11 +234,13 @@ export async function render(container, ctx) {
     return;
   }
   const count = data.groups.reduce((n, g) => n + g.count, 0);
-  const rows = data.groups.map((g) => groupRow(g, meta.categories, ctx));
+  const rows = data.groups.map((g, i) => groupRow(g, meta.categories, ctx, i));
   container.replaceChildren(
     el("p", { className: "muted",
               text: `${count} opération(s) à classer sur la période, en ${data.groups.length} libellé(s). ` +
                     "Une règle classe aussi les opérations à classer des autres périodes." }),
     acceptAll(rows, ctx).node,
     el("ul", { className: "group-list" }, rows.map((r) => r.node)));
+  if (focusRow !== null) rows[Math.min(focusRow, rows.length - 1)].picker.nodes[0].focus({ preventScroll: true });
+  focusRow = null;
 }

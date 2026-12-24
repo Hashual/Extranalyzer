@@ -28,7 +28,8 @@ function action(label, run, ctx, { className = "", confirm = null } = {}) {
   const button = el("button", { type: "button", className, text: label });
   const error = el("span", { className: "error", attrs: { role: "alert" } });
   button.addEventListener("click", async () => {
-    if (confirm && !(await confirmDialog(confirm))) return;
+    const danger = /\bdanger\b/.test(className);
+    if (confirm && !(await confirmDialog(confirm, { confirmLabel: label, danger }))) return;
     button.disabled = true;
     error.textContent = "";
     try {
@@ -58,10 +59,11 @@ function head(labels) {
 }
 
 function row(first, quantity, price, value, last) {
+  const detail = (text) => el("td", { className: `num${text === "—" ? " empty" : ""}`, text });
   return el("tr", {},
     el("td", {}, first),
-    el("td", { className: "num", text: quantity }),
-    el("td", { className: "num", text: price }),
+    detail(quantity),
+    detail(price),
     el("td", { className: "num", text: value }),
     el("td", {}, last));
 }
@@ -291,8 +293,9 @@ function header(data, notice, ctx) {
       : null);
 }
 
-export async function walletsSection(ctx) {
-  const all = await ctx.api.get("/tabs/banque/wallets");
+/** `list` : promesse de la liste des portefeuilles, partagée avec la section Kraken. */
+export async function walletsSection(ctx, list) {
+  const all = await list;
   const data = { ...all, wallets: all.wallets.filter((w) => w.provider === "solana") };
   data.last_refresh = data.wallets.map((w) => w.last_sync_at).filter(Boolean).sort().at(-1) || null;
   const notice = lastNotice;

@@ -44,7 +44,8 @@ function action(label, run, ctx, { className = "", confirm = null } = {}) {
   const button = el("button", { type: "button", className, text: label });
   const error = el("span", { className: "error", attrs: { role: "alert" } });
   button.addEventListener("click", async () => {
-    if (confirm && !(await confirmDialog(confirm))) return;
+    const danger = /\bdanger\b/.test(className);
+    if (confirm && !(await confirmDialog(confirm, { confirmLabel: label, danger }))) return;
     button.disabled = true;
     error.textContent = "";
     try {
@@ -173,13 +174,13 @@ function addBankCard(data, ctx) {
 function balanceCell(a, ctx) {
   if (a.gap === null || a.gap === undefined) {
     return el("span", { className: "muted", text: a.balance === null ? "contrôle impossible"
-      : `solde ${money(a.balance)} (contrôle impossible)` });
+      : `solde ${money(a.balance, "balance")} (contrôle impossible)` });
   }
   if (Number(a.gap) === 0) {
     return el("span", { className: "status ok", text: `solde vérifié${a.balance_date ? " au " + formatDate(a.balance_date) : ""}` });
   }
   return el("span", {},
-    el("span", { className: "status error", text: `écart de ${money(a.gap)} au ${formatDate(a.balance_date)}` }),
+    el("span", { className: "status error", text: `écart de ${money(a.gap, "balance")} au ${formatDate(a.balance_date)}` }),
     action("Accepter l'écart", () => ctx.api.post(`/tabs/banque/accounts/${a.id}/accept-gap`), ctx,
       { confirm: "Cet écart est expliqué (trou d'historique, opération écartée…) ? Il ne sera plus signalé." }));
 }
@@ -210,12 +211,16 @@ function attachCell(a, data, ctx) {
     const error = el("span", { className: "error", attrs: { role: "alert" } });
     select.addEventListener("change", async () => {
       if (!select.value) return;
+      select.disabled = true;
+      error.textContent = "";
       try {
         await ctx.api.post(`/tabs/banque/accounts/${a.id}/attach`,
           { account_id: select.value === "new" ? null : Number(select.value), ignore: false });
         await ctx.refresh();
       } catch (e) {
         error.textContent = e.message;
+        select.value = "";
+        select.disabled = false;
       }
     });
     nodes.push(select, error);
@@ -234,11 +239,15 @@ function kindCell(a, ctx) {
   select.value = a.account_kind;
   const error = el("span", { className: "error", attrs: { role: "alert" } });
   select.addEventListener("change", async () => {
+    select.disabled = true;
+    error.textContent = "";
     try {
       await ctx.api.post(`/tabs/banque/accounts/${a.id}/kind`, { kind: select.value });
       await ctx.refresh();
     } catch (e) {
       error.textContent = e.message;
+      select.value = a.account_kind;
+      select.disabled = false;
     }
   });
   return el("span", { className: "row-actions" }, select, el("span", { className: "muted", text: "API seulement" }),
@@ -294,18 +303,19 @@ function pasteCard(ctx) {
 }
 
 export async function render(container, ctx) {
-  const data = await ctx.api.get("/tabs/banque/status");
+  // Une panne d'une source ne doit pas masquer les autres : chaque section affiche son propre échec.
+  const guarded = (name, promise) => promise.catch((e) =>
+    el("p", { className: "error", attrs: { role: "alert" }, text: `${name} : ${e.message}` }));
+  const list = ctx.api.get("/tabs/banque/wallets");
+  const [data, wallets, kraken, traderepublic, gmail] = await Promise.all([
+    ctx.api.get("/tabs/banque/status"),
+    guarded("Portefeuilles Solana", walletsSection(ctx, list)),
+    guarded("Compte Kraken", krakenSection(ctx, list)),
+    guarded("Trade Republic", traderepublicSection(ctx)),
+    guarded("Tickets de caisse (Gmail)", gmailSection(ctx)),
+  ]);
   const notice = lastNotice;
   lastNotice = null;
-  // une panne côté portefeuilles ne doit pas masquer la partie bancaire
-  const wallets = await walletsSection(ctx).catch((e) => el("p", { className: "error", attrs: { role: "alert" },
-    text: `Portefeuilles Solana : ${e.message}` }));
-  const kraken = await krakenSection(ctx).catch((e) => el("p", { className: "error", attrs: { role: "alert" },
-    text: `Compte Kraken : ${e.message}` }));
-  const traderepublic = await traderepublicSection(ctx).catch((e) => el("p", { className: "error",
-    attrs: { role: "alert" }, text: `Trade Republic : ${e.message}` }));
-  const gmail = await gmailSection(ctx).catch((e) => el("p", { className: "error", attrs: { role: "alert" },
-    text: `Tickets de caisse (Gmail) : ${e.message}` }));
   if (!data.configured && !data.links.length) {
     container.replaceChildren(notConfigured(), wallets, kraken, traderepublic, gmail);
     return;

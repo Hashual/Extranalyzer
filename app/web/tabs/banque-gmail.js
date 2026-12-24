@@ -18,7 +18,8 @@ function action(label, run, ctx, { className = "", confirm = null } = {}) {
   const button = el("button", { type: "button", className, text: label });
   const error = el("span", { className: "error", attrs: { role: "alert" } });
   button.addEventListener("click", async () => {
-    if (confirm && !(await confirmDialog(confirm))) return;
+    const danger = /\bdanger\b/.test(className);
+    if (confirm && !(await confirmDialog(confirm, { confirmLabel: label, danger }))) return;
     button.disabled = true;
     error.textContent = "";
     try {

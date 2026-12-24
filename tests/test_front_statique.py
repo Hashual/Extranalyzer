@@ -1,0 +1,87 @@
+"""Contrôles statiques de l'interface (app/web) : il n'y a pas de compilation pour repérer un import cassé, une fonction
+absente des téléphones visés ou une écriture que la politique de sécurité (CSP) refuse."""
+import re
+from pathlib import Path
+
+import pytest
+
+WEB = Path(__file__).resolve().parent.parent / "app" / "web"
+SCRIPTS = sorted(p for p in WEB.rglob("*.js") if "vendor" not in p.parts)
+STYLES = sorted(WEB.rglob("*.css"))
+PAGES = sorted(WEB.rglob("*.html"))
+
+# Le menu et les feuilles reposent sur `popover` (iOS 17.0) : rien de plus récent sans solution de repli.
+TOO_RECENT = {
+    "Promise.withResolvers": "iOS 17.4",
+    "Object.groupBy": "iOS 17.4",
+    "Map.groupBy": "iOS 17.4",
+    "Promise.try": "iOS 18.2",
+    "light-dark(": "iOS 17.5",
+}
+
+
+def name(path: Path) -> str:
+    return path.relative_to(WEB).as_posix()
+
+
+def exports(source: str) -> set[str]:
+    found = set(re.findall(r"^export (?:async )?(?:function\*?|const|let|class) (\w+)", source, re.M))
+    for group in re.findall(r"^export \{([^}]*)\}", source, re.M):
+        found |= {part.split(" as ")[-1].strip() for part in group.split(",") if part.strip()}
+    return found
+
+
+@pytest.mark.parametrize("path", SCRIPTS, ids=name)
+def test_named_imports_exist(path):
+    source = path.read_text(encoding="utf-8")
+    for names, target in re.findall(r"^import \{([^}]*)\} from \"([^\"]+)\";", source, re.M):
+        module = (path.parent / target).resolve()
+        assert module.is_file(), f"{target} introuvable"
+        wanted = {part.split(" as ")[0].strip() for part in names.split(",") if part.strip()}
+        assert wanted <= exports(module.read_text(encoding="utf-8")), f"absent de {target}"
+
+
+@pytest.mark.parametrize("path", SCRIPTS, ids=name)
+def test_imported_names_are_used(path):
+    """Un import oublié après une modification est le signe d'un code mort, ou d'un appel resté sur l'ancien nom."""
+    source = path.read_text(encoding="utf-8")
+    body = re.sub(r"^import [^;]*;", "", source, flags=re.M)
+    for names in re.findall(r"^import \{([^}]*)\} from", source, re.M):
+        for part in filter(str.strip, names.split(",")):
+            local = part.split(" as ")[-1].strip()
+            assert re.search(rf"\b{re.escape(local)}\b", body), f"{local} importé pour rien"
+
+
+@pytest.mark.parametrize("path", SCRIPTS + STYLES, ids=name)
+def test_no_browser_feature_newer_than_popover(path):
+    source = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S)
+    source = re.sub(r"(?<!:)//.*", "", source)
+    assert {f: since for f, since in TOO_RECENT.items() if f in source} == {}
+
+
+@pytest.mark.parametrize("path", SCRIPTS + PAGES, ids=name)
+def test_nothing_the_content_security_policy_refuses(path):
+    """`default-src 'self'` : ni attribut style, ni gestionnaire en ligne, ni script dans la page."""
+    source = path.read_text(encoding="utf-8")
+    assert not re.search(r"\sstyle=\"|\son(?:click|change|input|load|submit)=\"|javascript:", source)
+    assert "cssText" not in source and 'setAttribute("style"' not in source
+    if path.suffix == ".html":
+        assert all("src=" in tag for tag in re.findall(r"<script[^>]*>", source))
+
+
+def test_page_elements_used_by_the_shell_exist():
+    """`$("x")` d'app.js désigne un élément de la page : un identifiant renommé d'un seul côté casse le démarrage."""
+    page = (WEB / "index.html").read_text(encoding="utf-8")
+    ids = set(re.findall(r'\bid="([^"]+)"', page))
+    script = (WEB / "app.js").read_text(encoding="utf-8")
+    assert set(re.findall(r'\$\("([\w-]+)"\)', script)) <= ids
+
+
+def test_every_custom_property_is_defined():
+    """Une couleur ou un espacement mal orthographié s'efface sans erreur : la règle entière devient sans effet."""
+    css = "\n".join(p.read_text(encoding="utf-8") for p in STYLES)
+    scripts = "\n".join(p.read_text(encoding="utf-8") for p in SCRIPTS)
+    defined = set(re.findall(r"(--[\w-]+)\s*:", css)) | set(re.findall(r"[\"'](--[\w-]+)[\"']", scripts))
+    prefixes = tuple(re.findall(r"`(--[\w-]+)\$\{", scripts)) or ("\0",)          # `--nom-${côté}`
+    used = set(re.findall(r"var\((--[\w-]+)\s*\)", css))          # sans valeur de repli
+    assert {v for v in used - defined if not v.startswith(prefixes)} == set()
