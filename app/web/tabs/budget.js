@@ -1,7 +1,7 @@
 // Onglet « Budget » : suivi des objectifs mensuels par catégorie (dépensé, attendu à ce jour, projection),
 // modification des objectifs (datés : « à partir de tel mois », les mois passés gardent les leurs), assistant
 // de proposition, ce qui coûte cher et conseils. Calculs côté serveur (app/analytics/budget.py).
-import { cssVar, mountChart } from "../charts.js";
+import { cssVar, KIND_COLORS, mountChart } from "../charts.js";
 import { hideAll, isMasked, setKindVisible, toggleHideAll } from "../privacy.js";
 import { el, emptyNote, formatMonth, hasTab, money, moneyRound, monthLabels, scopeParams, section, setFill } from "../ui.js";
 
@@ -149,10 +149,10 @@ function monthlyChart(host, allMonths) {
       labels: monthLabels(monthly.map((m) => m.month)),
       datasets: [
         { type: "bar", label: "Dépensé (catégories budgétées)", order: 2,
-          data: monthly.map((m) => Number(m.spent)), backgroundColor: cssVar("--chart-1") },
+          data: monthly.map((m) => Number(m.spent)), backgroundColor: cssVar(KIND_COLORS.expense) },
         { type: "line", label: "Objectif", order: 1, stepped: "middle",
           data: monthly.map((m) => (m.target === null ? null : Number(m.target))),
-          borderColor: cssVar("--warning"), backgroundColor: cssVar("--warning"), pointRadius: 2 },
+          borderColor: cssVar("--text"), backgroundColor: cssVar("--text"), pointRadius: 2 },
         { type: "line", label: "Toutes les dépenses", order: 0, borderDash: [4, 4], pointRadius: 0,
           data: monthly.map((m) => Number(m.spent_all)), borderColor: cssVar("--muted"),
           backgroundColor: cssVar("--muted") },

@@ -7,6 +7,31 @@ the image: they are uploaded through the web interface and live only in the `dat
 > The application's interface is in French. In this guide, interface labels are quoted in French, with
 > an English translation where helpful.
 
+## What it does
+
+The interface is designed for the phone first: a bottom navigation bar with the main tabs, and everything else
+under "Plus" (More). On a computer, the same menu is a sidebar.
+
+| Tab | What you find there |
+|-----|---------------------|
+| Vue d'ensemble | Totals with their one-year trend, spending by category, month by month evolution, upcoming payments |
+| Analyses | Where the money goes (Sankey diagram), pace of the month against your usual one, spending calendar, days of the week, detailed breakdown (treemap), savings rate |
+| Budget | Monthly targets per category, projection to the end of the period, assistant that suggests targets |
+| Abonnements | Subscriptions and fixed charges detected on their own, payments due in the next 30 days, alerts (price increase, possible double debit, unusual amount, missed payment) |
+| Bilan annuel | The year in figures and highlights, printable or saved as PDF |
+| Catégories, Courses, Transactions | Details per category, shopping receipts, search by text, amount or date, CSV export |
+| À classer, Règles | Operations left to classify (with suggestions) and the automatic rules |
+| Épargne | Savings accounts, wallets and securities, with their history |
+| Relevés, Connexions | Uploaded statements, and automatic sources (bank, Solana, Kraken, Trade Republic, Gmail) |
+
+- **Hiding amounts**: the eye button masks everything at once; its menu chooses what to mask (spending, income,
+  savings, balances). Masked amounts also disappear from charts, tooltips and screen reader labels.
+- **Theme**: automatic (follows the device), light or dark, at the bottom of the menu.
+- **On the home screen**: "Add to Home Screen" in the phone's browser installs the application with its icon,
+  in full screen. It still needs the VPN: nothing is stored offline on the phone. Browsers only offer a
+  true installation over HTTPS; over plain HTTP some of them create a simple shortcut instead.
+- The interface needs a browser from late 2023 or newer (iOS 17, Chrome 114, Firefox 125).
+
 ## Docker image
 
 - Multi-stage build on `python:3.12-alpine`; only binary wheels are accepted (`--only-binary=:all:`), with no
@@ -189,6 +214,10 @@ Consent usually lasts 180 days; a "Banque : renouveler" (Bank: renew) badge appe
 first bank's consent expires ("Renouveler le consentement", Renew consent, in the tab). The key never
 leaves the Docker secret; no token, session identifier or full IBAN is ever logged or displayed.
 
+When a bank is disconnected and Enable Banking does not confirm that the access is closed, the tab says so and
+the closing is retried at each scheduled sync until the consent expires. With `SYNC_HOURS=0` there is no
+retry: remove the access from the bank's own customer area.
+
 ### Solana wallets (Helius)
 
 Optional: tracks, read-only, the euro value of Solana wallets (SOL, tokens, staking accounts) from their
@@ -207,6 +236,9 @@ The key is stored in the data volume (`/data/helius.key`, mode 600), so it is pa
 backups. It is never written to the database, logged or displayed again; it can be replaced or deleted
 from the same section. The container must be able to reach `https://mainnet.helius-rpc.com` outbound.
 Scheduled refresh follows `SYNC_HOURS` (defaults to 12; 0 disables it).
+
+For each past day (UTC), only the last usable reading of a wallet is kept, along with thirty days of errors.
+The charts use one point per day: nothing visible is lost, and the database stops growing with every refresh.
 
 **Administrator variant (optional)**: provide the key as a Docker secret. It then takes precedence over
 the key entered in the interface, which can no longer change it.
@@ -353,11 +385,19 @@ docker run --rm -v extranalyzer_data:/data -v "$PWD":/backup alpine \
 docker compose up -d
 ```
 
-The archive contains the statement PDFs, the receipt PDFs (`receipts/`) and the database: store it
-outside the repository, encrypted if it leaves the Pi.
+The archive contains the statement PDFs, the receipt PDFs (`receipts/`), the database, and the **working
+credentials** entered in the Connexions tab (Gmail app password, Kraken and Helius keys, Trade Republic
+session, bank consents). Store it outside the repository, encrypted if it leaves the Pi. If a copy is lost,
+revoke these credentials with each service: changing the application's password is not enough.
 
 ## Updating
 
+- **Update to the version with the Analyses, Abonnements and Bilan annuel tabs**: make a backup first (see
+  above). At the first startup and refresh, the application corrects existing data:
+  - operations wrongly paired as internal transfers (a cash withdrawal or a card payment of the same amount
+    as a deposit on a savings account) are separated. Some may reappear in "À classer", and the totals of past
+    months may change: the new ones are right.
+  - wallet readings are reduced to one per past day; this cannot be undone.
 - **Update to the version with the Connexions tab** (all options): copy the new `docker-compose.yml` to
   the Pi (the published image does not contain it; with option B it comes with `git pull`). It no longer
   declares a Gmail secret: nothing to create. Receipt fetching is now enabled from the Connexions tab (see
@@ -380,7 +420,16 @@ outside the repository, encrypted if it leaves the Pi.
 ```bash
 python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"
 .venv/Scripts/python -m pytest
+.venv/Scripts/python scripts/demo.py      # http://127.0.0.1:8765, password "demo"
 ```
+
+`scripts/demo.py` starts the application on fifteen months of made-up operations, savings accounts, wallets,
+receipts and budget targets, recreated at each launch: use it to work on the interface without any real
+statement.
+
+The interface (`app/web/`) is plain JavaScript modules and one stylesheet, with no build step. A tab is a
+server module (`app/tabs/<id>.py`), a client module (`app/web/tabs/<id>.js`) and its name in `ENABLED_TABS`
+(`app/tabs/__init__.py`).
 
 ## Pinned dependencies
 

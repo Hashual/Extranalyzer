@@ -13,6 +13,7 @@ const RESERVED = new Set(["tab", "from", "to", "cmp", "acc"]);
 const COMPARE_MODES = new Set(["none", "previous", "yoy"]);
 const GROUPS = { suivi: "Suivi", operations: "Opérations", patrimoine: "Patrimoine", reglages: "Réglages" };
 const PERIOD_FREE_GROUP = "reglages";        // relevés, connexions, règles : la période n'y change rien
+const OWN_PERIOD = new Set(["abonnements", "bilan"]);      // fixent leur période : seul le choix des comptes compte
 const BOTTOM_TABS = [["overview", "Accueil"], ["transactions", "Opérations"], ["budget", "Budget"],
   ["epargne", "Épargne"]];                   // barre du bas (téléphone), complétée par « Plus »
 const LOADING_DELAY = 150;                   // en dessous, un indicateur de chargement ne ferait que clignoter
@@ -241,12 +242,14 @@ function renderPeriod(route) {
   $("period-to").value = route.to;
   $("compare").value = route.cmp;
   $("period-label").textContent = periodLabel(period);
+  const accounts = accountsLabel(route.acc) || "comptes courants";
+  $("accounts-label").textContent = accounts[0].toUpperCase() + accounts.slice(1);
   const extra = [compare && `vs ${periodLabel(compare)}`, accountsLabel(route.acc)].filter(Boolean);
   $("period-extra").textContent = extra.join(" · ");
   const dates = `Du ${formatDate(route.from)} au ${formatDate(route.to)}`;
   $("period-button").title = dates;
   $("page-scope").textContent = [dates, compare && `comparé à ${periodLabel(compare)}`,
-    accountsLabel(route.acc) || "comptes courants"].filter(Boolean).join(" · ");
+    accounts].filter(Boolean).join(" · ");
 
   const whole = wholeRange();
   $("period-prev").disabled = !whole || route.from <= whole.from;
@@ -277,8 +280,10 @@ function renderAccounts(route) {
 
 function renderBar(route) {
   const tab = state.tabs.find((t) => t.id === route.tab);
-  // Les réglages ne dépendent pas de la période : ses commandes y seraient trompeuses.
-  $("app").classList.toggle("no-period", tab?.group === PERIOD_FREE_GROUP);
+  // Des commandes de période sans effet sur l'onglet seraient trompeuses.
+  const own = OWN_PERIOD.has(route.tab);
+  $("app").classList.toggle("no-period", own || tab?.group === PERIOD_FREE_GROUP);
+  $("app").classList.toggle("own-period", own && (state.meta?.accounts || []).length > 1);
   $("page-title").textContent = tab?.title || "";
   document.title = tab ? `${tab.title} · Extranalyzer` : "Extranalyzer";
   renderPeriod(route);

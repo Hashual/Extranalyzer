@@ -9,12 +9,21 @@ export function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-export const SERIES = 8;      // couleurs distinctes disponibles (--chart-1 … --chart-8)
+const SERIES = 8;             // couleurs distinctes disponibles (--chart-1 … --chart-8)
 
 /** `n` couleurs de série, dans l'ordre fixe de la palette ; au-delà de huit, le gris « Autres », jamais une reprise. */
 export function palette(n) {
   return Array.from({ length: n }, (_, i) => cssVar(i < SERIES ? `--chart-${i + 1}` : "--chart-other"));
 }
+
+/** Couleur des montants par nature, la même dans toute l'application. */
+export const KIND_COLORS = { income: "--chart-3", expense: "--chart-2", savings: "--chart-1" };
+
+/**
+ * Couleurs des catégories, de la plus dépensée de l'historique à la septième (les suivantes sont grises) : le bleu
+ * reste à l'épargne, qui figure dans les mêmes graphiques. Même règle côté serveur (app/analytics/flows.py).
+ */
+export const CATEGORY_COLORS = [2, 3, 4, 5, 6, 7, 8].map((slot) => `--chart-${slot}`);
 
 /** Hachures (canevas) : distingue « À classer » des catégories sans dépenser une couleur de la palette. */
 export function hatch() {

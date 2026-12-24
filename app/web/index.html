@@ -88,6 +88,9 @@
           </button>
           <button id="period-next" type="button" class="icon-button" aria-label="Période suivante"><span data-icon="next"></span></button>
         </div>
+        <button id="accounts-button" type="button" class="own-period-only button-icon" popovertarget="period-panel">
+          <span id="accounts-label"></span><span data-icon="down"></span>
+        </button>
         <div class="segmented wide-only period-only" role="group" aria-label="Raccourcis de période">
           <button type="button" data-shortcut="month">Mois</button>
           <button type="button" data-shortcut="quarter">Trimestre</button>
@@ -116,24 +119,24 @@
 
     <search id="period-panel" class="menu-panel sheet" popover aria-label="Période, comparaison et comptes">
       <div class="sheet-head sheet-only">
-        <h2>Période et comptes</h2>
+        <h2><span class="period-only">Période et comptes</span><span class="own-period-only">Comptes</span></h2>
         <button type="button" class="icon-button" popovertarget="period-panel" popovertargetaction="hide"
                 aria-label="Fermer"><span data-icon="close"></span></button>
       </div>
-      <div class="segmented" role="group" aria-label="Raccourcis de période">
+      <div class="segmented period-only" role="group" aria-label="Raccourcis de période">
         <button type="button" data-shortcut="month">Mois</button>
         <button type="button" data-shortcut="quarter">Trim.</button>
         <button type="button" data-shortcut="year">Année</button>
         <button type="button" data-shortcut="all">Tout</button>
       </div>
-      <div class="period-dates">
+      <div class="period-dates period-only">
         <label for="period-from">Du</label>
         <input id="period-from" name="from" type="date" min="1970-01-01" max="2199-12-31">
         <label for="period-to">Au</label>
         <input id="period-to" name="to" type="date" min="1970-01-01" max="2199-12-31">
       </div>
-      <label for="compare" class="field-label">Comparer à</label>
-      <select id="compare" name="cmp">
+      <label for="compare" class="field-label period-only">Comparer à</label>
+      <select id="compare" name="cmp" class="period-only">
         <option value="none">Aucune comparaison</option>
         <option value="previous">Période précédente</option>
         <option value="yoy">Même période un an plus tôt</option>

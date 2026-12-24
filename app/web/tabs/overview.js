@@ -1,6 +1,7 @@
 // Onglet « Vue d'ensemble » : tuiles de totaux (avec leur tendance sur un an), dépenses par catégorie (anneau et
 // barres), évolution mensuelle, plus grosses hausses, prochaines échéances.
-import { cssVar, hatch, isTouch, mountChart, palette, SERIES } from "../charts.js";
+import { CATEGORY_COLORS, cssVar, hatch, isTouch, KIND_COLORS, mountChart } from "../charts.js";
+import { icon } from "../icons.js";
 import { periodLabel } from "../period.js";
 import { isMasked, MASK } from "../privacy.js";
 import { svgEl } from "../svg.js";
@@ -93,8 +94,7 @@ const plotted = (value) => Math.max(Number(value), 0);
  * leur couleur, les suivantes le gris « Autres », « À classer » des hachures.
  */
 function colorScale(ranking) {
-  const colors = palette(SERIES);
-  const known = new Map(ranking.slice(0, SERIES).map((name, i) => [name, colors[i]]));
+  const known = new Map(CATEGORY_COLORS.slice(0, ranking.length).map((color, i) => [ranking[i], cssVar(color)]));
   return { of: (name) => known.get(name) || cssVar("--chart-other"), has: (name) => known.has(name) };
 }
 
@@ -174,10 +174,10 @@ function flowsChart(host, months) {
     data: {
       labels: monthLabels(months.map((m) => m.month)),
       datasets: [
-        bar("Revenus", "income", "income", "--chart-3"),
-        bar("Dépenses", "expenses", "expense", "--chart-2"),
+        bar("Revenus", "income", "income", KIND_COLORS.income),
+        bar("Dépenses", "expenses", "expense", KIND_COLORS.expense),
         { type: "line", label: "Épargne", kind: "savings", order: 1, data: months.map((m) => Number(m.savings_net)),
-          borderColor: cssVar("--chart-1"), backgroundColor: cssVar("--chart-1") },
+          borderColor: cssVar(KIND_COLORS.savings), backgroundColor: cssVar(KIND_COLORS.savings) },
       ],
     },
     options: evolutionOptions(["income", "expense", "savings"], false),
@@ -262,6 +262,51 @@ function recurringCard(data) {
     : emptyNote("Aucune dépense récurrente détectée : il faut au moins trois mois de période."));
 }
 
+const DUE_SHOWN = 5;
+const DUE_DAY = new Intl.DateTimeFormat("fr-FR", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+
+/** Prochains prélèvements (onglet Abonnements) : chargés après coup, l'accueil n'attend pas leur détection. */
+function upcomingCard(ctx) {
+  const node = section("Prochaines échéances", el("p", { className: "muted", text: "Recherche des prélèvements…" }));
+  const show = (...content) => node.replaceChildren(node.firstElementChild, ...content);
+  const open = () => ctx.navigate("abonnements");
+  const load = async () => {
+    const accounts = ctx.accountIds.length ? { accounts: ctx.accountIds.join(",") } : {};
+    const { upcoming } = await ctx.api.get("/tabs/abonnements/summary", accounts);
+    if (!upcoming.items.length) {
+      show(emptyNote("Aucun prélèvement régulier attendu dans les 30 jours."));
+      return;
+    }
+    const rest = upcoming.items.length - DUE_SHOWN;
+    show(
+      el("p", { className: "muted small" }, "Reste à débiter ce mois-ci : ",
+        el("strong", { className: "due-total", text: money(upcoming.month_total, "expense") })),
+      el("ul", { className: "plain-list due-list" }, upcoming.items.slice(0, DUE_SHOWN).map((item) => el("li", {},
+        el("span", { className: "due-date muted",
+          text: item.overdue ? "attendu" : DUE_DAY.format(new Date(`${item.date}T00:00:00Z`)) }),
+        el("span", { className: "label", text: item.name, title: item.name }),
+        el("span", { className: "amount", text: `${item.variable ? "≈ " : ""}${money(item.amount, "expense")}` })))),
+      el("button", { type: "button", className: "link",
+        text: rest > 0 ? `Voir les ${rest} autres et les alertes` : "Voir tous les abonnements", on: { click: open } }));
+  };
+  load().catch((e) => show(el("p", { className: "error", text: `Échéances indisponibles : ${e.message}` })));
+  return node;
+}
+
+const SHORTCUTS = [
+  ["analyses", "Analyses", "Où va l'argent, rythme du mois, calendrier des dépenses"],
+  ["bilan", "Bilan annuel", "L'année en chiffres et ses faits marquants"],
+];
+
+/** Vues détaillées : sur téléphone elles sont dans « Plus », donc peu visibles sans ce rappel. */
+function shortcuts(ctx) {
+  const links = SHORTCUTS.filter(([tab]) => hasTab(ctx, tab));
+  return links.length ? el("div", { className: "shortcuts" }, links.map(([tab, name, hint]) =>
+    el("button", { type: "button", className: "shortcut", on: { click: () => ctx.navigate(tab) } },
+      icon(tab), el("strong", { text: name }), el("span", { className: "muted small", text: hint }), icon("next"))))
+    : null;
+}
+
 /** Aucune opération en base : dire par où commencer plutôt qu'afficher des zéros. */
 function welcome(ctx) {
   return section("Bienvenue dans Extranalyzer",
@@ -288,7 +333,9 @@ export async function render(container, ctx) {
     coverageNote(data, ctx),
     categories.node,
     evolution.node,
-    el("div", { className: "grid-2" }, increasesCard(data, ctx), recurringCard(data)),
+    el("div", { className: "grid-2" }, increasesCard(data, ctx),
+      hasTab(ctx, "abonnements") ? upcomingCard(ctx) : recurringCard(data)),
+    shortcuts(ctx),
   ].filter(Boolean));
 
   categories.draw?.();

@@ -2,7 +2,7 @@
 // suppression d'un relevé et ré-analyse de tous les relevés (routes du cœur /sections/{id}/resolve,
 // DELETE /documents/{id} et /reanalyse).
 import { icon } from "../icons.js";
-import { confirmDialog, el, emptyNote, formatDate, money, section } from "../ui.js";
+import { confirmDialog, el, emptyNote, formatDate, formatMonth, money, section } from "../ui.js";
 
 export const id = "releves";
 export const title = "Relevés";
@@ -167,6 +167,33 @@ function reportsCard(reports, documents) {
   return card;
 }
 
+function gapText(gap) {
+  const months = gap.missing_months;
+  const parts = [];
+  if (months.length) {
+    parts.push(months.length > 4
+      ? `${months.length} mois sans relevé, de ${formatMonth(months[0])} à ${formatMonth(months.at(-1))}.`
+      : `${months.length > 1 ? "Mois" : "Un mois"} sans relevé : ${months.map(formatMonth).join(", ")}.`);
+  }
+  if (gap.pending_dates.length) {
+    parts.push(`À trancher ou en erreur : ${gap.pending_dates.map((d) => `relevé du ${formatDate(d)}`).join(", ")}.`);
+  }
+  if (!parts.length) parts.push("Des opérations manquent entre ces deux relevés.");
+  parts.push(`Total des opérations absentes : ${money(gap.gap, "balance")}.`);
+  return parts.join(" ");
+}
+
+/** Relevés qui ne se suivent pas : chacun est juste, mais il en manque un entre les deux. */
+function gapsCard(gaps) {
+  if (!gaps.length) return null;
+  return section("Relevés manquants",
+    el("p", { className: "muted", text: "Le solde de départ d'un relevé ne correspond pas à la fin du précédent : les " +
+      "totaux de cet intervalle sont incomplets. Déposez les relevés qui manquent pour les corriger." }),
+    el("ul", { className: "plain-list" }, gaps.map((gap) => el("li", {}, el("div", {},
+      el("strong", { text: `${account(gap)}, du ${formatDate(gap.previous_date)} au ${formatDate(gap.statement_date)}` }),
+      el("div", { text: gapText(gap) }))))));
+}
+
 function toolbar(ctx) {
   const upload = el("button", { type: "button", className: "primary button-icon",
     on: { click: () => document.getElementById("upload-input").click() } }, icon("upload"), "Déposer un relevé");
@@ -190,7 +217,7 @@ function toolbar(ctx) {
 }
 
 export async function render(container, ctx) {
-  const { documents } = await ctx.api.get("/tabs/releves/list");
+  const { documents, continuity_gaps: gaps } = await ctx.api.get("/tabs/releves/list");
   const reports = lastReports;
   const notice = lastNotice;
   lastReports = null;
@@ -201,7 +228,8 @@ export async function render(container, ctx) {
       notice.lines.map((text) => el("p", { text }))));
   }
   if (reports) nodes.push(reportsCard(reports, documents));
+  nodes.push(gapsCard(gaps));
   if (documents.length) nodes.push(...documents.map((d) => documentCard(d, ctx)));
   else nodes.push(emptyNote("Aucun relevé importé. Utilisez « Déposer un relevé »."));
-  container.replaceChildren(...nodes);
+  container.replaceChildren(...nodes.filter(Boolean));
 }

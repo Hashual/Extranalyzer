@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends
 
 from app.analytics.periods import Period, previous_period
 from app.analytics.recurring import recurring
-from app.analytics.totals import by_category, monthly_series, top_increases, totals
+from app.analytics.totals import by_category, category_rank, monthly_series, top_increases, totals
 from app.deps import get_conn
 from app.tabs._params import Scope, scope
 from app.tabs.registry import Tab
@@ -44,11 +44,7 @@ def summary(conn: Annotated[sqlite3.Connection, Depends(get_conn)], s: Annotated
                         for cid, name, amount in by_category(conn, p, accounts, "expense", "parent")],
         "monthly": monthly_series(conn, p, accounts),
         "trend": [] if data is None else monthly_series(conn, _trend_period(p, data), accounts),
-        # Dépenses de toutes les données, par ordre décroissant : la couleur d'une catégorie en dépend, et ne change
-        # donc pas d'une période à l'autre.
-        "category_rank": [] if data is None else
-                         [name for cid, name, _ in by_category(conn, data, accounts, "expense", "parent")
-                          if cid is not None],
+        "category_rank": [] if data is None else [name for _, name in category_rank(conn, data, accounts)],
         "data_from": None if data is None else data.start,
         "top_increases": [{"name": name, "increase": delta}
                           for name, delta in top_increases(conn, p, reference, accounts)],

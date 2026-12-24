@@ -1,7 +1,7 @@
 // Onglet « Épargne » : tableau de bord des avoirs (livrets, portefeuilles crypto, comptes boursiers), répartition,
 // évolution, cartes par endroit ; les flux de la période (versements, retraits, net) sont dans une section repliable.
 // Les avoirs passent par money(…, "balance") et les flux par money(…, "savings") : tout suit le masquage.
-import { cssVar, mountChart, palette } from "../charts.js";
+import { cssVar, KIND_COLORS, mountChart, palette } from "../charts.js";
 import { amount, confirmDialog, el, emptyNote, formatDate, hasTab, money, moneyRound, monthLabels, promptDialog,
   scopeParams, section, signedMoney } from "../ui.js";
 import { isMasked, MASK } from "../privacy.js";
@@ -100,7 +100,7 @@ function dashboardTiles(d) {
     savings.unknown_count ? note(`hors ${savings.unknown_count} sans solde connu`, "tile-note") : null];
   const cryptoNotes = [note(`${crypto.count} portefeuille(s)`),
     crypto.unread_count ? note(`hors ${crypto.unread_count} sans relevé`, "tile-note") : null,
-    crypto.unpriced_count ? note(`hors ${crypto.unpriced_count} position(s) sans prix`, "tile-note") : null];
+    crypto.unpriced_count ? note(`hors ${crypto.unpriced_count} position(s) sans valeur`, "tile-note") : null];
   const marketNotes = [note(`${market.count} compte(s)`),
     market.unread_count ? note(`hors ${market.unread_count} sans relevé`, "tile-note") : null,
     market.unpriced_count
@@ -503,9 +503,9 @@ async function fillFlows(body, ctx) {
       labels: monthLabels(data.monthly.map((m) => m.month)),
       datasets: [
         { type: "bar", label: "Net du mois", data: data.monthly.map((m) => Number(m.net)),
-          backgroundColor: cssVar("--chart-2"), order: 2 },
+          backgroundColor: cssVar(KIND_COLORS.savings), order: 2 },
         { type: "line", label: "Cumul", data: data.monthly.map((m) => Number(m.net_cumulative)),
-          borderColor: cssVar("--success"), backgroundColor: cssVar("--success"), order: 1 },
+          borderColor: cssVar("--text"), backgroundColor: cssVar("--text"), order: 1 },
       ],
     },
     options: {

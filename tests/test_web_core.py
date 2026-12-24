@@ -269,11 +269,14 @@ def test_post_without_custom_header_forbidden(client):
 # --- Registre d'onglets ----------------------------------------------------------------------
 
 def test_default_tabs(client):
-    assert ENABLED_TABS == ["overview", "budget", "categories", "courses", "transactions", "epargne", "a_classer", "releves",
-                            "banque", "regles"]
+    assert ENABLED_TABS == ["overview", "analyses", "budget", "abonnements", "bilan", "categories", "courses",
+                            "transactions", "epargne", "a_classer", "releves", "banque", "regles"]
     assert client.get("/api/tabs").json() == [
         {"id": "overview", "title": "Vue d'ensemble", "order": 10, "group": "suivi"},
+        {"id": "analyses", "title": "Analyses", "order": 12, "group": "suivi"},
         {"id": "budget", "title": "Budget", "order": 15, "group": "suivi"},
+        {"id": "abonnements", "title": "Abonnements", "order": 16, "group": "suivi"},
+        {"id": "bilan", "title": "Bilan annuel", "order": 18, "group": "suivi"},
         {"id": "categories", "title": "Catégories", "order": 20, "group": "operations"},
         {"id": "courses", "title": "Courses", "order": 25, "group": "operations"},
         {"id": "transactions", "title": "Transactions", "order": 30, "group": "operations"},

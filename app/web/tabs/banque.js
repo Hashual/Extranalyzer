@@ -102,7 +102,8 @@ function linkCard(link, data, ctx) {
           { link_id: link.id })), ctx, { className: "primary" })
         : null,
       connectButton(ctx, link.status === "active" ? "Renouveler le consentement" : "Reconnecter", link),
-      action("Déconnecter", () => ctx.api.post(`/tabs/banque/links/${link.id}/disconnect`), ctx,
+      // Le serveur prévient quand la banque n'a pas confirmé la fermeture de l'accès : message affiché après coup.
+      action("Déconnecter", async () => (await ctx.api.post(`/tabs/banque/links/${link.id}/disconnect`)).message, ctx,
         { confirm: `Déconnecter ${link.aspsp_name} ? Les opérations déjà importées sont conservées.` })),
     accountsTable(link, data, ctx));
 }

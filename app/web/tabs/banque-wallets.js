@@ -185,7 +185,7 @@ export function positionsBlock(wallet, ctx) {
       ...visible.filter((p) => p.kind === "stake").map((p) => stakeRow(p, ctx)),
       ...priced.map((p) => tokenRow(p, false, ctx)),
     ]),
-    unpriced.length ? el("details", {}, el("summary", { text: `${unpriced.length} position(s) sans prix` }),
+    unpriced.length ? el("details", {}, el("summary", { text: `${unpriced.length} position(s) sans valeur` }),
       table(unpriced.map((p) => tokenRow(p, false, ctx)))) : null,
     hidden.length ? el("details", {}, el("summary", { text: `Masqués (${hidden.length})` }),
       table(hidden.map((p) => tokenRow(p, true, ctx)))) : null);

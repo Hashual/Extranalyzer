@@ -85,3 +85,20 @@ def test_every_custom_property_is_defined():
     prefixes = tuple(re.findall(r"`(--[\w-]+)\$\{", scripts)) or ("\0",)          # `--nom-${côté}`
     used = set(re.findall(r"var\((--[\w-]+)\s*\)", css))          # sans valeur de repli
     assert {v for v in used - defined if not v.startswith(prefixes)} == set()
+
+
+def test_every_tab_has_its_client_module():
+    """Un onglet actif sans module client laisserait une page vide ; un module sans onglet ne serait jamais chargé."""
+    from app.tabs import ENABLED_TABS
+    modules = {path.stem for path in (WEB / "tabs").glob("*.js")
+               if re.search(r"^export (?:async )?function render\b", path.read_text(encoding="utf-8"), re.M)
+               and re.search(rf'^export const id = "{path.stem}";', path.read_text(encoding="utf-8"), re.M)}
+    assert modules == set(ENABLED_TABS)
+
+
+def test_series_and_savings_keep_the_same_colours_everywhere():
+    """Épargne, dépenses et revenus viennent de KIND_COLORS ; le serveur suit l'ordre de CATEGORY_COLORS."""
+    from app.analytics.flows import CATEGORY_SLOTS
+    charts = (WEB / "charts.js").read_text(encoding="utf-8")
+    colours = re.search(r"export const CATEGORY_COLORS = \[(.*?)\]", charts).group(1)
+    assert [int(slot) for slot in colours.split(",")] == list(CATEGORY_SLOTS)
