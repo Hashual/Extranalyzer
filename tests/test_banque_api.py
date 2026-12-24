@@ -1,4 +1,6 @@
 """Onglet Banque et routes de la connexion bancaire (faux serveur Enable Banking, données fictives)."""
+import sqlite3
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -513,3 +515,35 @@ def test_same_kind_does_not_reclassify(env, monkeypatch):
     url = f"/api/tabs/banque/accounts/{account['id']}/kind"
     assert client.post(url, json={"kind": account["account_kind"]}, headers=H).status_code == 200 and calls == []
     assert client.post(url, json={"kind": "savings"}, headers=H).status_code == 200 and len(calls) == 1
+
+
+def test_unreadable_pasted_url_is_refused_cleanly(env):
+    client, _, fake = env
+    _connect(client, fake)
+    r = client.post("/api/tabs/banque/session", json={"url": "http://["}, headers=H)
+    assert r.status_code == 400 and "adresse de retour invalide" in r.json()["detail"]
+
+
+def test_refused_closure_is_not_taken_for_a_closed_session(env):
+    """Un 401 sans rapport avec la session (horloge décalée, clé refusée) laisse l'accès ouvert chez la banque."""
+    client, _, fake = env
+    _connected_env(client, fake)
+    fake.on("DELETE", "/sessions/sess-1", (401, {"error": "INVALID_TOKEN"}))
+    body = client.post("/api/tabs/banque/disconnect", headers=H).json()
+    assert body["unclosed"] == 1 and "n'a pas été confirmée" in body["message"]
+    client.app.state.bank.scheduled_tick()
+    assert _closures(fake) == 2
+
+
+def test_session_is_closed_when_the_connection_cannot_be_recorded(env, monkeypatch):
+    """Sans trace en base, rien ne fermerait plus jamais cet accès."""
+    client, conn, fake = env
+    state = _connect(client, fake)
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr("app.sources.enablebanking.runtime.complete_connection", broken)
+    fake.on("DELETE", "/sessions/sess-1", {"message": "OK"})
+    assert client.post("/api/tabs/banque/session", json={"code": "c", "state": state}, headers=H).status_code == 500
+    assert _closures(fake) == 1
+    assert conn.execute("SELECT COUNT(*) FROM bank_links").fetchone()[0] == 0

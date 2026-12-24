@@ -208,7 +208,7 @@ def test_insights(env):
     texts = [t["text"] for t in i["tips"]]
     assert any("« Courses » a dépassé son objectif ces 3 derniers mois" in t for t in texts)
     assert any(t.startswith("Courses (") for t in texts)          # astuce de catégorie : poids lourd
-    assert any("épargné 0 % de tes revenus" in t for t in texts)  # aucune épargne : sous le repère de 20 %
+    assert any("épargné 0 % de vos revenus" in t for t in texts)  # aucune épargne : sous le repère de 20 %
 
 
 def test_empty_account_selection(env):

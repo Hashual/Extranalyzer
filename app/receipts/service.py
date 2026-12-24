@@ -16,7 +16,7 @@ from typing import TypeVar
 
 from app.receipts.aisles import aisle_id
 from app.receipts.base import ReceiptParser
-from app.receipts.files import write_durable
+from app.store.files import write_durable
 from app.receipts.model import ParsedReceipt, ParserUnavailable, ReceiptParseError
 
 T = TypeVar("T")

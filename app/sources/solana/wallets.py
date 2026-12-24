@@ -69,7 +69,10 @@ def rename_wallet(conn: sqlite3.Connection, wallet_id: int, label: str) -> None:
         raise WalletError("portefeuille introuvable")
     old_label, cat_id = row
     conn.execute("UPDATE wallets SET label = ? WHERE id = ?", (label, wallet_id))
-    if cat_id is None:
+    if cat_id is None:           # catégorie supprimée : sans elle, « versé » reste inconnu
+        cat_id = savings_category_named(conn, label)
+        if conn.execute("SELECT 1 FROM wallets WHERE savings_category_id = ?", (cat_id,)).fetchone() is None:
+            conn.execute("UPDATE wallets SET savings_category_id = ? WHERE id = ?", (cat_id, wallet_id))
         return
     cat = conn.execute("SELECT name, parent_id FROM categories WHERE id = ?", (cat_id,)).fetchone()
     if cat is None or fold(cat[0]) != fold(old_label):

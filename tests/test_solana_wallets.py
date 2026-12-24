@@ -262,3 +262,20 @@ def test_history_is_bounded(conn):
     assert len(history) == w.HISTORY_MAX
     assert history[-1] == {"taken_at": "2025-12-28T08:00:00+00:00", "total_eur": Decimal("12.28")}
     assert [h["taken_at"] for h in history] == sorted(h["taken_at"] for h in history)
+
+
+def test_rename_gives_a_category_back_to_a_detached_wallet(conn):
+    """Catégorie supprimée avant que la suppression ne déplace le lien : « versé » restait inconnu pour toujours."""
+    wid = w.add_wallet(conn, "Principal", ADDR, "t")
+    conn.execute("DELETE FROM categories WHERE id = (SELECT savings_category_id FROM wallets)")
+    assert conn.execute("SELECT savings_category_id FROM wallets").fetchone()[0] is None
+    w.rename_wallet(conn, wid, "Ledger")
+    assert _cat_name(conn, conn.execute("SELECT savings_category_id FROM wallets").fetchone()[0]) == "Ledger"
+
+
+def test_rename_never_shares_the_category_of_another_wallet(conn):
+    w.add_wallet(conn, "Un", ADDR, "t")
+    wid = w.add_wallet(conn, "Deux", ADDR2, "t")
+    conn.execute("UPDATE wallets SET savings_category_id = NULL WHERE id = ?", (wid,))
+    w.rename_wallet(conn, wid, "Un")                     # chaque versement serait compté deux fois
+    assert conn.execute("SELECT savings_category_id FROM wallets WHERE id = ?", (wid,)).fetchone()[0] is None

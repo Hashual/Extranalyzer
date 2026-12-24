@@ -48,11 +48,11 @@ CATEGORY_TIPS = {
                "coûtent souvent 20 à 30 % moins cher.",
     "RESTAURATION": "préparer ses déjeuners quelques jours par semaine fait vite baisser ce poste ; se fixer un "
                     "nombre de restos par mois est plus parlant qu'un montant.",
-    "TRANSPORT": "covoiturage, abonnement de transport ou comparateur de prix du carburant selon tes trajets.",
+    "TRANSPORT": "covoiturage, abonnement de transport ou comparateur de prix du carburant selon vos trajets.",
     "SHOPPING": "la règle des 48 h (attendre deux jours avant un achat non prévu) élimine une bonne partie des "
                 "achats impulsifs.",
-    "LOISIRS": "regarde les cartes d'abonnement et tarifs réduits avant de payer plein tarif.",
-    "FACTURES": "compare chaque année box, mobile et énergie : changer d'offre prend souvent dix minutes.",
+    "LOISIRS": "regardez les cartes d'abonnement et tarifs réduits avant de payer plein tarif.",
+    "FACTURES": "comparez chaque année box, mobile et énergie : changer d'offre prend souvent dix minutes.",
 }
 
 
@@ -446,11 +446,11 @@ def insights(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None,
             now = by_cat[cid] / months_in_period
             if usual > 0 and now > usual * 1.2 and now - usual >= 3000 and p.end < today:   # période terminée
                 tips.append({"level": "warn", "text": f"« {name} » : {euros(now)} par mois sur la période, "
-                             f"+{(now / usual - 1) * 100:.0f} % par rapport à ton habitude ({euros(usual)})."})
+                             f"+{(now / usual - 1) * 100:.0f} % par rapport à votre habitude ({euros(usual)})."})
     if subscriptions:
         yearly = sum(s["yearly"] for s in subscriptions)
-        tips.append({"level": "info", "text": f"Tes dépenses récurrentes représentent {euros(yearly)} par an. "
-                     "Passe-les en revue : chaque abonnement de 10 € par mois résilié, c'est 120 € par an."})
+        tips.append({"level": "info", "text": f"Vos dépenses récurrentes représentent {euros(yearly)} par an. "
+                     "Passez-les en revue : chaque abonnement de 10 € par mois résilié, c'est 120 € par an."})
     if expenses > 0 and small_total > 0.05 * expenses:
         tips.append({"level": "info", "text": f"{small_count} petits achats de moins de 15 € totalisent "
                      f"{euros(small_total)} ({small_total / expenses * 100:.0f} % des dépenses) : c'est souvent là "
@@ -459,14 +459,14 @@ def insights(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None,
     if income > 0:
         rate = int(t.savings_net * 100) / income
         if rate < 0.10:
-            tips.append({"level": "warn", "text": f"Tu as épargné {rate * 100:.0f} % de tes revenus sur la période ; "
+            tips.append({"level": "warn", "text": f"Vous avez épargné {rate * 100:.0f} % de vos revenus sur la période ; "
                          "le repère courant (règle 50/30/20) est de 20 %."})
         elif rate >= 0.20:
-            tips.append({"level": "good", "text": f"Tu as épargné {rate * 100:.0f} % de tes revenus sur la "
+            tips.append({"level": "good", "text": f"Vous avez épargné {rate * 100:.0f} % de vos revenus sur la "
                          "période : au-dessus du repère de 20 %, bravo."})
     unclassified = int(t.unclassified_debits * 100)
     if expenses > 0 and unclassified > 0.05 * expenses:
-        tips.append({"level": "info", "text": f"{euros(unclassified)} de dépenses sont encore à classer : classe-les "
+        tips.append({"level": "info", "text": f"{euros(unclassified)} de dépenses sont encore à classer : classez-les "
                      "pour un suivi de budget fiable."})
     heavy = sorted(((amt, name) for (cid, name) in cats for amt in [by_cat[cid]] if amt > 0), reverse=True)[:3]
     for amount, name in heavy:

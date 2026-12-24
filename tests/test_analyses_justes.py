@@ -183,6 +183,17 @@ def test_recurring_keeps_the_latest_price_even_after_a_longer_cheaper_period(con
     assert _recurring_of_2025(conn) == [(price, "2025-09", "2025-12", "2025-12", price)]
 
 
+def test_a_shop_visited_every_week_is_not_a_recurring_charge(conn):
+    """Un total mensuel qui se ressemble ne fait pas un abonnement ; deux lignes chez le même opérateur, si."""
+    for key in months("2025-01", 6):
+        for day in ("03", "10", "17", "24"):
+            tx(conn, f"{key}-{day}", -6000, 5, "SUPERMARCHE")
+        for day in ("05", "06"):
+            tx(conn, f"{key}-{day}", -999, 5, "TELEFOX FORFAIT")
+    found = recurring(conn, Period(date(2025, 1, 1), date(2025, 6, 30)), None)
+    assert [(r["label_norm"], r["current_amount"]) for r in found] == [("TELEFOX FORFAIT", Decimal("19.98"))]
+
+
 def test_recurring_announces_a_new_price_before_it_is_established(conn):
     _subscription(conn, [1349] * 8 + [1999] * 2)
     old, new = Decimal("13.49"), Decimal("19.99")

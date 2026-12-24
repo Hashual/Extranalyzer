@@ -1298,6 +1298,15 @@
     margin: var(--space-m) 0;
   }
 
+  /* Limite des chiffres affichés, à lire avant eux (données en retard, catégorie introuvable). */
+  .notice {
+    margin: 0 0 var(--space-l);
+    padding: 0.6rem var(--space-l);
+    background: var(--surface);
+    border: 1px solid var(--warning);
+    border-radius: var(--radius);
+  }
+
   .alerts {
     display: flex;
     flex-wrap: wrap;

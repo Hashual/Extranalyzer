@@ -16,7 +16,7 @@ import pytest
 
 import app.receipts.isolation as isolation
 import app.receipts.service as service
-from app.receipts.files import write_durable
+from app.store.files import write_durable
 from app.receipts.isolation import TOO_HEAVY, TOO_LONG, IsolatedParser
 from app.receipts.model import ParsedReceipt, ParserUnavailable, Payment, ReceiptLine, ReceiptParseError
 from app.receipts.pending import PendingReader

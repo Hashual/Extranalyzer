@@ -3,7 +3,8 @@
 // de proposition, ce qui coûte cher et conseils. Calculs côté serveur (app/analytics/budget.py).
 import { cssVar, KIND_COLORS, mountChart } from "../charts.js";
 import { hideAll, isMasked, setKindVisible, toggleHideAll } from "../privacy.js";
-import { el, emptyNote, formatMonth, hasTab, money, moneyRound, monthLabels, scopeParams, section, setFill } from "../ui.js";
+import { el, emptyNote, formatDate, formatMonth, hasTab, money, moneyRound, monthLabels, scopeParams, section,
+         setFill } from "../ui.js";
 
 export const id = "budget";
 export const title = "Budget";
@@ -37,6 +38,19 @@ function tile(label, value, note, tone = "") {
     note ? el("p", { className: "variation", text: note }) : null);
 }
 
+/** « à ce jour », ou « au 12/03 » quand les données s'arrêtent avant : l'attendu est calculé à leur dernier jour. */
+function asOf(data) {
+  return data.data_stale ? `au ${formatDate(data.data_until).slice(0, 5)}` : "à ce jour";
+}
+
+/** Données en retard : dit jusqu'où elles vont, et pourquoi le reste par jour n'est plus affiché. */
+function staleNote(data) {
+  if (!data.data_stale) return null;
+  return el("p", { className: "notice", attrs: { role: "status" }, text: "Données connues jusqu'au " +
+    `${formatDate(data.data_until)}\u00a0: la suite est estimée d'après vos habitudes. Déposez le dernier relevé ou ` +
+    "relancez la synchro." });
+}
+
 function tiles(data) {
   const t = data.totals;
   if (t.target === null) return null;
@@ -47,7 +61,7 @@ function tiles(data) {
   ];
   if (data.in_progress && t.expected !== null) {
     const ahead = Number(t.spent_budgeted) - Number(t.expected);
-    items.push(tile("Attendu à ce jour", money(t.expected, "expense"),
+    items.push(tile(`Attendu ${asOf(data)}`, money(t.expected, "expense"),
       ahead > 0 ? `${money(ahead, "expense")} de plus que prévu à cette date` : "Dans le rythme prévu"));
   }
   if (data.in_progress && t.projection !== null) {
@@ -73,7 +87,7 @@ function categoryLink(ctx, row) {
   return hasTab(ctx, "categories") ? () => ctx.navigate("categories", { id: String(row.id) }) : null;
 }
 
-function progress(row) {
+function progress(row, data) {
   const target = Number(row.target);
   const spent = Number(row.spent);
   const scale = Math.max(target, spent, Number(row.projection || 0), 0.01);
@@ -88,7 +102,7 @@ function progress(row) {
     track.append(ghost);
   }
   const marks = [[target, "budget-target", "Objectif"]];
-  if (row.expected !== null) marks.push([Number(row.expected), "budget-expected", "Attendu à ce jour"]);
+  if (row.expected !== null) marks.push([Number(row.expected), "budget-expected", `Attendu ${asOf(data)}`]);
   for (const [value, className, label] of marks) {
     const mark = el("span", { className, title: label });
     mark.style.setProperty("--at", pct(value / scale));
@@ -97,20 +111,20 @@ function progress(row) {
   return track;
 }
 
-function budgetRow(ctx, row) {
+function budgetRow(ctx, row, data) {
   const status = STATUS[row.status];
   const open = categoryLink(ctx, row);
   const name = open ? el("button", { type: "button", className: "link budget-name", text: row.name,
                                      on: { click: open } })
     : el("span", { className: "budget-name", text: row.name });
   const details = [`${money(row.spent, "expense")} sur ${money(row.target, "expense")}`];
-  if (row.expected !== null) details.push(`attendu à ce jour ${money(row.expected, "expense")}`);
+  if (row.expected !== null) details.push(`attendu ${asOf(data)} ${money(row.expected, "expense")}`);
   if (row.projection !== null) details.push(`projection ${money(row.projection, "expense")}`);
   return el("li", { className: "budget-row" },
     el("div", { className: "budget-head" }, name,
       el("span", { className: "budget-pct", text: row.percent === null ? "" : PCT0.format(row.percent) }),
       el("span", { className: `status budget-status ${row.status}`, text: status.text })),
-    progress(row),
+    progress(row, data),
     el("p", { className: "muted budget-details", text: details.join(" · ") }));
 }
 
@@ -121,9 +135,9 @@ function tracking(ctx, data) {
   budgeted.sort((a, b) => order[a.status] - order[b.status] || Number(b.spent) - Number(a.spent));
   const parts = [];
   if (budgeted.length) {
-    parts.push(el("ul", { className: "budget-list" }, budgeted.map((r) => budgetRow(ctx, r))));
+    parts.push(el("ul", { className: "budget-list" }, budgeted.map((r) => budgetRow(ctx, r, data))));
     parts.push(el("p", { className: "muted budget-legend", text: data.in_progress
-      ? "Trait plein : objectif. Trait fin : attendu à ce jour d'après votre rythme habituel. Zone claire : projection."
+      ? `Trait plein : objectif. Trait fin : attendu ${asOf(data)} d'après votre rythme habituel. Zone claire : projection.`
       : "Trait plein : objectif de la période." }));
   } else {
     parts.push(emptyNote("Aucun objectif sur cette période. Lancez l'assistant ou saisissez vos objectifs."));
@@ -441,6 +455,7 @@ export async function render(container, ctx) {
   const chartHost = el("div", { className: "chart chart-wide" });
   const hasHistory = data.monthly.some((m) => m.target !== null);
   container.replaceChildren(...[
+    staleNote(data),
     tiles(data) || el("p", { className: "placeholder", text: "Fixez un montant mensuel par catégorie de dépense " +
       "pour suivre votre budget : saisissez-le vous-même ou laissez l'assistant le proposer d'après vos dépenses." }),
     actions,

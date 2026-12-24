@@ -152,7 +152,10 @@ def connect_bank(request: Request, body: ConnectBody | None = None):
 
 
 def _from_pasted(url: str) -> SessionBody:
-    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url.strip()).query))
+    try:
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url.strip()).query))
+    except ValueError:           # « http://[ » : crochet non refermé
+        raise HTTPException(400, "adresse de retour invalide : copiez-la en entier") from None
     return SessionBody(code=query.get("code"), state=query.get("state"), error=query.get("error"),
                        error_description=query.get("error_description"))
 

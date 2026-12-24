@@ -193,6 +193,11 @@ export function section(title, ...children) {
   return el("section", { className: "card" }, el("h2", { text: title }), ...children);
 }
 
+/** Relève Gmail : « message … ignoré » signale un mail écarté, pas une panne (le reste a bien été relevé). */
+export function isMailWarning(text) {
+  return /\bignorés?$/.test(text);
+}
+
 export function emptyNote(text) {
   return el("p", { className: "placeholder", text });
 }

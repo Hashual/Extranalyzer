@@ -5,6 +5,9 @@ from app.analytics.totals import ANALYSIS_FROM, EFFECTIVE_KIND, scope_clause
 from app.importer.amounts import from_cents
 
 _MIN_MONTHS = 3
+# Débits par mois au plus, en moyenne : deux lignes de téléphone du même opérateur passent, pas un supermarché dont le
+# total se ressemble trois mois de suite.
+_MAX_DEBITS_PER_MONTH = 2
 _NEW_PRICE_MONTHS = _MIN_MONTHS - 1     # au-delà, un nouveau prix forme sa propre fenêtre stable, ou n'en est pas un
 
 
@@ -68,7 +71,8 @@ def _current(window: list[tuple[str, int]], after: list[tuple[str, int]]) -> tup
 def recurring(
     conn: sqlite3.Connection, p: Period, account_ids: list[int] | None
 ) -> list[dict]:
-    """Débits (hors épargne) d'un même libellé stables à ±10 % pendant au moins trois mois consécutifs.
+    """Débits (hors épargne) d'un même libellé stables à ±10 % pendant au moins trois mois consécutifs, commerces
+    fréquentés plusieurs fois par mois exclus.
 
     `avg_amount` et `months` décrivent la fenêtre stable ; `current_amount` et `last_month`, le prix actuel et le
     dernier mois de la dépense, qui en diffèrent après un changement de tarif."""
@@ -76,7 +80,7 @@ def recurring(
         return []
     where, params = scope_clause(p, account_ids)
     sql = f"""
-        SELECT t.label_norm, substr(t.op_date, 1, 7), -SUM(t.amount_cents)
+        SELECT t.label_norm, substr(t.op_date, 1, 7), -SUM(t.amount_cents), COUNT(*)
         {ANALYSIS_FROM}
         WHERE {where} AND t.amount_cents < 0
           AND ({EFFECTIVE_KIND}) IS NOT 'savings'
@@ -84,8 +88,10 @@ def recurring(
     sql += " GROUP BY 1, 2 ORDER BY 1, 2"
 
     by_label: dict[str, list[tuple[str, int]]] = {}
-    for label, month, cents in conn.execute(sql, params):
+    debits: dict[tuple[str, str], int] = {}
+    for label, month, cents, count in conn.execute(sql, params):
         by_label.setdefault(label, []).append((month, cents))
+        debits[label, month] = count
 
     found = []
     for label, months in by_label.items():
@@ -99,7 +105,7 @@ def recurring(
                 run = [m]
         runs.append(run)
         best = _best_window(runs)
-        if best:
+        if best and sum(debits[label, m] for m, _ in best[0]) <= _MAX_DEBITS_PER_MONTH * len(best[0]):
             window, after = best
             last_month, current = _current(window, after)
             found.append({"label_norm": label, "avg_amount": from_cents(_average(window)),

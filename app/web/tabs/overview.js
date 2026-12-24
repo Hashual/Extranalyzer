@@ -184,19 +184,24 @@ function flowsChart(host, months) {
   });
 }
 
+/** Montant d'une catégorie dans un mois ; `hasOwn` : une catégorie peut s'appeler « constructor ». */
+function spentIn(month, name) {
+  return Object.hasOwn(month.by_category, name) ? month.by_category[name] : 0;
+}
+
 function stackedChart(host, months, scale) {
   const names = new Set(months.flatMap((m) => Object.keys(m.by_category)));
   const own = [...names].filter((n) => scale.has(n));
   const rest = [...names].filter((n) => !scale.has(n) && n !== UNCLASSIFIED);
   const series = (label, color, value) => ({ type: "bar", label, kind: "expense", stack: "depenses",
     backgroundColor: color, borderColor: cssVar("--surface"), borderWidth: 1, data: months.map(value) });
-  const datasets = own.map((n) => series(n, scale.of(n), (m) => plotted(m.by_category[n] || 0)));
+  const datasets = own.map((n) => series(n, scale.of(n), (m) => plotted(spentIn(m, n))));
   if (rest.length) {
     datasets.push(series(OTHERS, cssVar("--chart-other"),
-      (m) => rest.reduce((sum, n) => sum + plotted(m.by_category[n] || 0), 0)));
+      (m) => rest.reduce((sum, n) => sum + plotted(spentIn(m, n)), 0)));
   }
   if (names.has(UNCLASSIFIED)) {
-    datasets.push(series(UNCLASSIFIED, hatch(), (m) => plotted(m.by_category[UNCLASSIFIED] || 0)));
+    datasets.push(series(UNCLASSIFIED, hatch(), (m) => plotted(spentIn(m, UNCLASSIFIED))));
   }
   mountChart(host, { data: { labels: monthLabels(months.map((m) => m.month)), datasets },
     options: evolutionOptions(["expense"], true) });
@@ -258,7 +263,7 @@ function recurringCard(data) {
   return section("Dépenses récurrentes", data.recurring.length
     ? el("ul", { className: "plain-list" }, data.recurring.map((row) => el("li", {},
       el("span", { className: "label", text: row.label_norm, title: row.label_norm }),
-      el("span", { className: "amount", text: `${money(row.avg_amount, "expense")} / mois` }))))
+      el("span", { className: "amount", text: `${money(row.current_amount, "expense")} / mois` }))))
     : emptyNote("Aucune dépense récurrente détectée : il faut au moins trois mois de période."));
 }
 

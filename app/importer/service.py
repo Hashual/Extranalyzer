@@ -25,6 +25,7 @@ from app.importer.base import StatementParser
 from app.importer.validate import reconciliation_gap
 from app.model import ParsedDocument, ParsedSection, ParsedTransaction, ParseError
 from app.store import repo
+from app.store.files import write_durable
 
 log = logging.getLogger(__name__)
 
@@ -260,7 +261,7 @@ def import_pdf(conn: sqlite3.Connection, pdf_bytes: bytes, filename: str, pdf_di
     pdf_dir.mkdir(parents=True, exist_ok=True)
     stored = pdf_dir / f"{sha}.pdf"
     try:
-        stored.write_bytes(pdf_bytes)
+        write_durable(stored, pdf_bytes)
         with _transaction(conn):
             imported_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
             document_id = repo.insert_document(conn, sha, filename, stored.name, parser.name,

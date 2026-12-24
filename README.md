@@ -135,6 +135,15 @@ docker build -t extranalyzer:arm64 .
 
 4. Open `http://<BIND_ADDR>:8000` from a device connected to the WireGuard VPN.
 
+   The application answers to IP addresses, to names without a dot, and to local names (`.local`, `.lan`,
+   `.home`, `.internal`, `.home.arpa`, `.localhost`). Any other name is refused, so that a malicious website
+   cannot reach it through your browser. If you open it by a public name (behind a reverse proxy, or a name
+   given by your VPN), declare it in `.env`, separated by commas if there are several:
+
+   ```bash
+   echo 'ALLOWED_HOSTS=comptes.example.com' >> .env
+   ```
+
 The container is hardened: read-only filesystem (writes only to the `/data` volume and a 64 MB `/tmp`
 tmpfs), `cap_drop: ALL`, `no-new-privileges`, 256 MB of memory, 1 CPU, capped logs (`max-size: 1m`,
 `max-file: "3"`). Optional variable: `EXTRANALYZER_MAX_UPLOAD_MB` (defaults to 20).
@@ -314,6 +323,8 @@ and of the Bourse section read the accounts on demand.
 - `lecture impossible de EXTRANALYZER_PASSWORD_FILE` (cannot read) in `docker compose logs`: the secret is
   not readable by uid 10001; redo the `chown 10001:10001` and `chmod 400` above, then
   `docker compose up -d --force-recreate`.
+- The browser shows `nom d'hôte non autorisé` (host name not allowed): set `ALLOWED_HOSTS` as described in
+  "Deploying", then `docker compose up -d`; or open the application by its IP address.
 - `required variable BIND_ADDR is missing`: the `.env` file is missing or is not next to the compose file.
 - `lecture impossible de EXTRANALYZER_GMAIL_APP_PASSWORD_FILE` in `docker compose logs` (advanced receipt
   setup only): same cause as for the password; redo the `chown 10001:10001` and `chmod 400` on this file.
@@ -345,6 +356,10 @@ What fetching does:
   `intermarche/Tickets de caisses` (store `intermarche`), once an hour and at startup; "Relever
   maintenant" (Fetch now), in the Connexions or Courses tab, runs it on demand.
 - PDFs are stored in `receipts/` in the `data` volume.
+- Each PDF is read in a separate process, limited to about 128 MB of memory and 60 seconds: a malicious file
+  gives a receipt "en erreur" (failed) without stopping the application. If a healthy receipt fails this way
+  after a restart, "Relire les tickets" (Read again) repairs it.
+- An email over 15 MB, or an unreadable one, is skipped and reported in the Connexions tab until the next fetch.
 - The only outbound connection used for fetching is `imap.gmail.com:993` (verified TLS).
 - Logs contain no address, password, product name or amount.
 
@@ -398,6 +413,10 @@ revoke these credentials with each service: changing the application's password 
     as a deposit on a savings account) are separated. Some may reappear in "À classer", and the totals of past
     months may change: the new ones are right.
   - wallet readings are reduced to one per past day; this cannot be undone.
+
+  Copy the new `docker-compose.yml` to the Pi **only if** you open the application by a public name: it passes
+  `ALLOWED_HOSTS` (see "Deploying"). Then reload the page once on each device (close and reopen the installed
+  application): the old home page was served without a caching instruction; later updates will not need it.
 - **Update to the version with the Connexions tab** (all options): copy the new `docker-compose.yml` to
   the Pi (the published image does not contain it; with option B it comes with `git pull`). It no longer
   declares a Gmail secret: nothing to create. Receipt fetching is now enabled from the Connexions tab (see

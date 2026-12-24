@@ -53,8 +53,10 @@ class PreviewBody(BaseModel):
 
 RULE_SELECT = """
     SELECT r.id, r.pattern, r.match, r.direction, r.account_id, r.category_id, c.name, p.name, r.priority,
-           (SELECT COUNT(*) FROM transactions t WHERE t.rule_id = r.id AND t.mirror_of IS NULL)
+           COALESCE(n.used, 0)
     FROM rules r JOIN categories c ON c.id = r.category_id LEFT JOIN categories p ON p.id = c.parent_id
+    LEFT JOIN (SELECT rule_id, COUNT(*) AS used FROM transactions WHERE mirror_of IS NULL GROUP BY rule_id) n
+           ON n.rule_id = r.id
 """
 
 

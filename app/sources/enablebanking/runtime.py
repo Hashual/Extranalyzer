@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 
 from app.config import BankSettings
 from app.importer.service import OnNewTransactions
-from app.sources.enablebanking.client import Client, EnableBankingError, Transport, urllib_transport
+from app.sources.enablebanking.client import (Client, EnableBankingError, SessionExpired, Transport,
+                                              urllib_transport)
 from app.sources.enablebanking.link import (Runner, SyncSummary, check_country, complete_connection, consume_state,
                                             list_aspsps, mark_closure, revoke, start_connection, sync,
                                             unclosed_sessions)
@@ -42,9 +43,11 @@ def _committed(fn):
 
 
 def _already_closed(exc: EnableBankingError) -> bool:
-    """La demande de fermeture est arrivée : réponse 2xx illisible, ou refus (401, 403, 404…) d'une session qui
-    n'existe plus. Une panne du réseau, une limite (429) ou une erreur 5xx laissent au contraire l'accès ouvert."""
-    return 200 <= exc.status < 300 or (400 <= exc.status < 500 and exc.status != 429)
+    """La demande de fermeture est arrivée : réponse 2xx illisible, ou refus d'une session qui n'existe plus. Une panne
+    du réseau, une limite (429), une erreur 5xx ou un refus de la clé (401, 403 sans rapport avec la session) laissent
+    au contraire l'accès ouvert."""
+    return (isinstance(exc, SessionExpired) or 200 <= exc.status < 300
+            or (400 <= exc.status < 500 and exc.status not in (401, 403, 429)))
 
 
 class BankRuntime:
@@ -96,10 +99,24 @@ class BankRuntime:
         client = self._client()
         self._write(_committed(lambda conn: consume_state(conn, state, self._clock())))
         session = client.create_session(code)
-        connected = self._write(_committed(lambda conn: complete_connection(conn, client, session, self._clock())))
+        try:
+            connected = self._write(_committed(lambda conn: complete_connection(conn, client, session, self._clock())))
+        except Exception:
+            self._abandon(session)
+            raise
         self._close_sessions(connected.replaced_sessions)
         # la connexion est établie : attendre une synchro planifiée en cours plutôt que d'échouer
         return self.sync("connexion", wait_s=FINISH_WAIT_S)
+
+    def _abandon(self, session: dict) -> None:
+        """Ferme une session qui n'a pas pu être enregistrée : faute de trace en base, rien ne la fermerait plus."""
+        session_id = session.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            return
+        try:
+            self._client().delete_session(session_id)
+        except Exception as exc:     # noqa: BLE001 — l'erreur d'enregistrement prime
+            log.warning("session bancaire non enregistrée et non fermée (%s)", type(exc).__name__)
 
     def reject(self, state: str) -> None:
         """Retour en erreur : le `state` est consommé (vérifié) sans ouvrir de session."""

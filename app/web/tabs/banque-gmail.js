@@ -1,7 +1,7 @@
 // Section « Tickets de caisse (Gmail) » de l'onglet Connexions : connexion de la boîte Gmail (lecture seule) par
 // mot de passe d'application, état de la relève par libellé, relève immédiate et déconnexion.
 // Le mot de passe saisi n'est jamais réaffiché : le serveur ne renvoie que l'adresse partiellement masquée.
-import { confirmDialog, el, section } from "../ui.js";
+import { confirmDialog, el, isMailWarning, section } from "../ui.js";
 
 const URL = "/tabs/banque/gmail";
 
@@ -71,8 +71,9 @@ function credentialsForm(ctx, label) {
 function labelsList(labels) {
   return el("ul", { className: "plain-list" }, labels.map((l) => el("li", {},
     el("strong", { text: l.label }), ` (${l.store}) — dernière relève réussie : ${dateTime(l.last_success_at)}`,
-    l.last_error ? el("span", { className: "error", attrs: { role: "alert" }, text: ` · erreur : ${l.last_error}` })
-      : null)));
+    !l.last_error ? null
+      : isMailWarning(l.last_error) ? el("span", { className: "muted", text: ` · ${l.last_error}` })
+        : el("span", { className: "error", attrs: { role: "alert" }, text: ` · erreur : ${l.last_error}` }))));
 }
 
 const READ_ONLY_NOTE = "Lecture seule : aucun message n'est marqué comme lu, déplacé ni supprimé. Le mot de passe "

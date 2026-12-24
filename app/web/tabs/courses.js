@@ -3,7 +3,8 @@
 // Paramètres d'onglet : `family=<id>` (détail d'une famille, 0 = à ranger), `receipt=<id>` (fiche d'un ticket),
 // `receipts=<état>` (liste filtrée : to_link, broken, error, pending_parser).
 import { icon } from "../icons.js";
-import { amount, el, emptyNote, formatDate, money, scopeParams, section, setFill, signedMoney } from "../ui.js";
+import { amount, el, emptyNote, formatDate, isMailWarning, money, scopeParams, section, setFill,
+         signedMoney } from "../ui.js";
 
 export const id = "courses";
 export const title = "Courses";
@@ -291,7 +292,7 @@ async function syncPanel(ctx) {
   reread.addEventListener("click", call(reread, `${BASE}/reread`, "Tickets relus."));
   const labels = state.labels.map((l) => el("li", {},
     el("span", { className: "label", text: `${l.store} · ${l.label}` }),
-    el("span", { className: l.last_error ? "error" : "muted",
+    el("span", { className: l.last_error && !isMailWarning(l.last_error) ? "error" : "muted",
                  text: l.last_error || (l.last_success_at
                    ? `relevé le ${localTime(l.last_success_at)}` : "jamais relevé") })));
   return el("details", { className: "card" }, el("summary", { text: "Relève des tickets" }),
@@ -338,7 +339,9 @@ export async function render(container, ctx) {
   const [data, list, aisles, sync] = await Promise.all([
     ctx.api.get(`${BASE}/summary`, scopeParams(ctx)), ctx.api.get(`${BASE}/receipts`, scopeParams(ctx)),
     aislesPanel(ctx), syncPanel(ctx)]);
-  container.replaceChildren(...[...header(ctx, data),
+  container.replaceChildren(...[data.courses_category ? null : el("p", { className: "notice", text: "La catégorie " +
+    "« Courses » est introuvable : elle a été renommée ou supprimée, et aucun ticket relié ne permet de la " +
+    "retrouver. Les achats sans ticket ne sont pas comptés ici." }), ...header(ctx, data),
     section("Par famille", familyBars(ctx, data)), outOfCourses(ctx, data.out_of_courses),
     receiptsList(ctx, list, filter), uploadZone(ctx), aisles, sync].filter(Boolean));
   if (lastAisle !== null) {
