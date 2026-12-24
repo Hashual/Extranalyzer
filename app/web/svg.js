@@ -20,6 +20,7 @@ export function svgEl(tag, attrs = {}, ...children) {
 }
 
 let tip = null;
+const marks = new WeakSet();
 
 function tooltipNode() {
   if (!tip || !tip.isConnected) {
@@ -28,6 +29,10 @@ function tooltipNode() {
     // Un défilement ou un changement d'onglet laisse l'infobulle orpheline : elle se ferme.
     window.addEventListener("scroll", hideTip, { passive: true, capture: true });
     window.addEventListener("hashchange", hideTip);
+    // Au doigt, elle reste affichée une fois le doigt levé : toucher ailleurs la ferme.
+    window.addEventListener("pointerdown", (event) => {
+      if (!event.composedPath().some((node) => marks.has(node))) hideTip();
+    }, { capture: true });
   }
   return tip;
 }
@@ -57,7 +62,8 @@ export function showTip(target, lines) {
  */
 export function withTip(node, lines) {
   node.addEventListener("pointerenter", () => showTip(node, lines()));
-  node.addEventListener("pointerleave", hideTip);
+  node.addEventListener("pointerleave", (event) => { if (event.pointerType === "mouse") hideTip(); });
+  marks.add(node);
   node.addEventListener("focus", () => { if (node.matches(":focus-visible")) showTip(node, lines()); });
   node.addEventListener("blur", hideTip);
   node.setAttribute("aria-label", lines().filter(Boolean).join(", "));

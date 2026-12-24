@@ -52,12 +52,21 @@ def env(tmp_path, monkeypatch):
         conn.commit()
         return cursor.lastrowid
 
+    def synced(day=TODAY, account=1):
+        """Synchro réussie ce jour-là : le compte est connu jusque-là, même sans opération récente."""
+        link = conn.execute(
+            "INSERT INTO bank_links(provider, session_id, aspsp_name, aspsp_country, valid_until, status, created_at) "
+            "VALUES ('enablebanking', 's1', 'Banque', 'FR', '2099-01-01', 'active', '2025-01-01')").lastrowid
+        conn.execute("INSERT INTO external_accounts(link_id, uid, account_id, ignored, last_sync_at) "
+                     "VALUES (?, 'u1', ?, 0, ?)", (link, account, f"{day}T06:00:00+00:00"))
+        conn.commit()
+
     def get(**params):
         r = client.get("/api/tabs/analyses/summary", params=params)
         assert r.status_code == 200, r.text
         return r.json()
 
-    yield SimpleNamespace(client=client, conn=conn, cat=cat, tx=tx, get=get)
+    yield SimpleNamespace(client=client, conn=conn, cat=cat, tx=tx, synced=synced, get=get)
     conn.close()
 
 
@@ -305,6 +314,7 @@ def _routine(env):
 
 def test_rhythm_of_the_month_in_progress(env):
     _routine(env)
+    env.synced()
     r = env.get(**APRIL)["rhythm"]
     assert (r["month"], r["as_of"], r["in_progress"], r["previous_month"]) == ("2025-04", "2025-04-15", True, "2025-03")
     assert r["history_months"] == ["2025-01", "2025-02", "2025-03"]
@@ -312,11 +322,26 @@ def test_rhythm_of_the_month_in_progress(env):
     assert len(r["current"]) == 15 and r["current"][0] == "600.00" and r["current"][-1] == "680.00"
     assert len(r["previous"]) == 31 and r["previous"][-1] == "700.00"
     assert len(r["average"]) == 30 and (r["average"][3], r["average"][-1]) == ("600.00", "700.00")
-    assert r["last_operation"] == "2025-04-05"
+    assert (r["last_operation"], r["stale"]) == ("2025-04-05", False)
+
+
+def test_late_data_are_not_days_without_spending(env):
+    """Synchro arrêtée le 5 : le rythme s'arrête là, et la projection garde le marché du 20."""
+    _routine(env)
+    s = env.get(**APRIL)
+    r = s["rhythm"]
+    assert (r["as_of"], r["stale"], r["in_progress"]) == ("2025-04-05", True, True)
+    assert (r["spent"], r["usual"], r["projection"]) == ("680.00", "650.00", "730.00")
+    assert s["calendar"]["amounts"][4] == "80.00" and s["calendar"]["amounts"][5] is None
+    assert sum(d["days"] for d in s["weekdays"]["rows"]) == 5
+    assert env.get(**MARCH)["rhythm"]["stale"] is False              # un mois passé n'a pas de retard
+    env.synced("2025-04-12")                                         # trois jours : retard normal
+    assert (env.get(**APRIL)["rhythm"]["as_of"], env.get(**APRIL)["rhythm"]["stale"]) == ("2025-04-15", False)
 
 
 def test_rhythm_of_a_finished_month(env):
     _routine(env)
+    env.synced()
     r = env.get(**MARCH)["rhythm"]
     assert (r["as_of"], r["in_progress"], r["projection"], r["spent"]) == ("2025-03-31", False, None, "700.00")
     assert len(r["current"]) == 31 and r["history_months"] == ["2025-01", "2025-02"]
@@ -335,8 +360,30 @@ def test_rhythm_stops_at_the_last_statement(env):
     """Relevés importés jusqu'en février : le rythme montre février, pas un mois d'avril vide."""
     env.tx("2025-01-05", -1000, "Courses")
     env.tx("2025-02-10", -3000, "Courses")
+    env.synced("2025-02-28")
     r = env.get(start="2025-01-01", end="2025-12-31")["rhythm"]
     assert (r["month"], r["as_of"], r["in_progress"], r["spent"]) == ("2025-02", "2025-02-28", False, "30.00")
+
+
+def test_a_past_month_cut_short_is_not_quiet(env):
+    """Dernière synchro le 5 mars, vu le 15 avril : la fin de mars est inconnue, pas sans dépense."""
+    for month in ("01", "02", "03"):
+        env.tx(f"2025-{month}-05", -5000, "Courses")
+        if month != "03":
+            env.tx(f"2025-{month}-20", -5000, "Courses")
+    env.synced("2025-03-05")
+    s = env.get(**MARCH)
+    r = s["rhythm"]
+    assert (r["as_of"], r["stale"], r["in_progress"], r["projection"]) == ("2025-03-05", True, False, None)
+    assert (r["spent"], r["usual"]) == ("50.00", "50.00")
+    assert s["calendar"]["amounts"][4] == "50.00" and set(s["calendar"]["amounts"][5:]) == {None}
+
+
+def test_a_custom_period_that_is_over_has_no_projection(env):
+    _routine(env)
+    env.synced()
+    r = env.get(start="2025-04-01", end="2025-04-10")["rhythm"]
+    assert (r["as_of"], r["stale"], r["in_progress"], r["projection"]) == ("2025-04-10", False, False, None)
 
 
 def test_rhythm_average_of_months_of_different_lengths(env):
@@ -376,6 +423,7 @@ def test_calendar_of_one_month(env):
     env.tx("2025-04-03", 200000, "Revenus/Salaire")                  # ni les revenus ni l'épargne
     env.tx("2025-04-03", -10000, "Épargne/Livret Bleu")
     env.tx("2025-04-04", 700, "Courses")                             # remboursement
+    env.synced()
     c = env.get(**APRIL)["calendar"]
     assert (c["mode"], c["start"], c["end"], len(c["amounts"])) == ("month", "2025-04-01", "2025-04-30", 30)
     assert c["amounts"][0] is None                                   # avant la première opération : inconnu
@@ -410,6 +458,7 @@ def test_weekday_average_uses_elapsed_days(env):
     env.tx("2025-03-08", -5000, "Courses", "CB DEUX")                # samedis
     env.tx("2025-03-15", -4990, "Courses", "CB TROIS")
     env.tx("2025-03-17", -900, "Courses", "CB QUATRE")               # lundi
+    env.synced()
     w = env.get(**MARCH)["weekdays"]
     assert [d["days"] for d in w["rows"]] == [5, 4, 4, 4, 4, 5, 5]   # lundi en premier
     assert (w["rows"][5]["amount"], w["rows"][0]["amount"], w["rows"][1]["amount"]) == ("20.00", "1.80", "0.00")
@@ -418,6 +467,7 @@ def test_weekday_average_uses_elapsed_days(env):
 
 def test_weekdays_ignore_the_future(env):
     env.tx("2025-04-01", -1000, "Courses", "CB UN")
+    env.synced()
     w = env.get(**APRIL)["weekdays"]                                 # du mardi 1er au mardi 15 avril
     assert [d["days"] for d in w["rows"]] == [2, 3, 2, 2, 2, 2, 2]
     assert w["rows"][1]["amount"] == "3.33"

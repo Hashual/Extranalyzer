@@ -3,7 +3,7 @@
 // de proposition, ce qui coûte cher et conseils. Calculs côté serveur (app/analytics/budget.py).
 import { cssVar, KIND_COLORS, mountChart } from "../charts.js";
 import { hideAll, isMasked, setKindVisible, toggleHideAll } from "../privacy.js";
-import { el, emptyNote, formatDate, formatMonth, hasTab, money, moneyRound, monthLabels, scopeParams, section,
+import { el, emptyNote, formatDate, formatMonth, hasTab, maskEuros, money, moneyRound, monthLabels, scopeParams, section,
          setFill } from "../ui.js";
 
 export const id = "budget";
@@ -76,7 +76,7 @@ function tiles(data) {
       plural(data.days_left, "jour restant", "jours restants")));
   }
   if (Number(t.spent_unbudgeted) > 0) {
-    items.push(tile("Hors budget", money(t.spent_unbudgeted, "expense"), "catégories sans objectif ou à classer"));
+    items.push(tile("Hors budget", money(t.spent_unbudgeted, "expense"), "dépenses sans objectif ou à classer"));
   }
   return el("div", { className: "tiles" }, items);
 }
@@ -118,6 +118,7 @@ function budgetRow(ctx, row, data) {
                                      on: { click: open } })
     : el("span", { className: "budget-name", text: row.name });
   const details = [`${money(row.spent, "expense")} sur ${money(row.target, "expense")}`];
+  if (row.partial) details.push("mois avec objectif seulement");
   if (row.expected !== null) details.push(`attendu ${asOf(data)} ${money(row.expected, "expense")}`);
   if (row.projection !== null) details.push(`projection ${money(row.projection, "expense")}`);
   return el("li", { className: "budget-row" },
@@ -246,7 +247,12 @@ async function editor(ctx, slot, rerender, { proposal = null, averages = {} } = 
   let shownMonth = month.value;
   month.addEventListener("change", async () => {
     const asked = month.value;
-    if (!asked || asked === shownMonth) return;
+    if (!asked) return;
+    if (asked === shownMonth) {                     // retour au mois affiché : la réponse en route sera ignorée
+      save.disabled = false;
+      error.textContent = "";
+      return;
+    }
     save.disabled = true;
     error.textContent = "";
     try {
@@ -361,7 +367,9 @@ async function assistant(ctx, slot, rerender) {
           el("td", { className: "num", text: c.suggested === null ? "—" : money(c.suggested, "expense") })))))),
       el("div", { className: "actions" }, el("button", { type: "button", className: "primary",
         text: "Utiliser ces montants…",
-        on: { click: () => editor(ctx, slot, rerender, { proposal, averages }) } })));
+        on: { click: () => editor(ctx, slot, rerender, { proposal, averages }).catch((e) => {
+          error.textContent = `Objectifs indisponibles : ${e.message}`;
+        }) } })));
   };
 
   form.addEventListener("submit", async (e) => {
@@ -412,7 +420,7 @@ function insightsBlock(data) {
     ? el("ul", { className: "plain-list budget-tips" }, data.tips.map((t) => {
       const [label, tone] = TIP_LEVELS[t.level] || TIP_LEVELS.info;
       return el("li", {}, el("span", { className: `tag ${tone}`.trim(), text: label }),
-        el("span", { className: "label", text: isMasked("expense") ? maskEuros(t.text) : t.text }));
+        el("span", { className: "label", text: maskEuros(t.text, "expense") }));
     }))
     : emptyNote("Rien à signaler sur cette période.");
   return [
@@ -421,11 +429,6 @@ function insightsBlock(data) {
       section("Dépenses récurrentes (abonnements, loyer…)", ...subscriptions)),
     section("Conseils", tips),
   ];
-}
-
-/** Conseils en mode discret : les montants en euros du texte sont masqués comme ailleurs. */
-function maskEuros(text) {
-  return text.replace(/-?\d[\d\s ]*(?:[.,]\d+)?\s?€/g, "****** €");
 }
 
 export async function render(container, ctx) {

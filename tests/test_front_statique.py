@@ -102,3 +102,42 @@ def test_series_and_savings_keep_the_same_colours_everywhere():
     charts = (WEB / "charts.js").read_text(encoding="utf-8")
     colours = re.search(r"export const CATEGORY_COLORS = \[(.*?)\]", charts).group(1)
     assert [int(slot) for slot in colours.split(",")] == list(CATEGORY_SLOTS)
+
+
+def test_an_old_cached_page_is_replaced_not_left_blank():
+    """La page d'accueil des versions sans #boot reste en cache après la mise à jour : le démarrage doit s'en apercevoir
+    avant de chercher le moindre élément, sinon l'écran reste vide."""
+    script = (WEB / "app.js").read_text(encoding="utf-8")
+    body = re.search(r"^function start\(\) \{\n(.*?)^\}\n", script, re.M | re.S)
+    launched = script[body.end():]
+    assert 'if ($("boot")) start();\nelse replaceOldPage();' in launched
+    outside = script[:body.start()] + launched
+    assert not re.search(r"^(?:\$\(|setup\w+\(|fillIcons\(|boot\()", outside, re.M)
+
+
+def test_every_sheet_can_be_closed_without_touching_outside():
+    """Sur iOS avant 18.3, toucher à côté d'un popover ne le ferme pas."""
+    page = (WEB / "index.html").read_text(encoding="utf-8")
+    sheets = re.findall(r'<\w+ id="([\w-]+)"[^>]*\spopover[\s>]', page)
+    assert set(sheets) == {"menu", "period-panel", "privacy-menu"}
+    for target in sheets:
+        assert re.search(rf'<button[^>]*popovertarget="{target}"[^>]*popovertargetaction="hide"', page), target
+
+
+def test_silent_alternative_text_has_a_fallback():
+    """`content: "x" / ""` est ignoré avant Safari 17.4 et Firefox 128 : la forme simple doit précéder."""
+    style = (WEB / "style.css").read_text(encoding="utf-8")
+    found = re.findall(r'(content: ("[^"]*");\s*)?content: ("[^"]*") / "";', style)
+    assert found and all(simple == value for _, simple, value in found)
+
+
+def test_network_failures_are_told_in_french():
+    script = (WEB / "api.js").read_text(encoding="utf-8")
+    assert script.count("fetch(") == 1 and "le serveur ne répond pas" in script
+
+
+def test_login_screen_keeps_no_amount():
+    """Notifications et infobulle vivent hors de #app : elles survivraient à la déconnexion."""
+    script = (WEB / "app.js").read_text(encoding="utf-8")
+    login = re.search(r"^function showLogin\(\) \{\n(.*?)^\}\n", script, re.M | re.S).group(1)
+    assert '$("toasts").replaceChildren()' in login and "hideTip()" in login

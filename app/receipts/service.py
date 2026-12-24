@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TypeVar
 
-from app.receipts.aisles import aisle_id
+from app.receipts.aisles import aisle_id, drop_unused_aisles, receipt_aisles
 from app.receipts.base import ReceiptParser
 from app.store.files import write_durable
 from app.receipts.model import ParsedReceipt, ParserUnavailable, ReceiptParseError
@@ -83,7 +83,9 @@ def delete_receipt(conn: sqlite3.Connection, receipt_id: int) -> list[str] | Non
     marks = [(sha, "sha256")] + [(s, "sha256") for s, _ in slips] + ([(message_id, "message_id")] if message_id else [])
     conn.executemany("INSERT OR IGNORE INTO receipt_tombstones(key, kind, origin_sha, deleted_at) VALUES (?, ?, ?, ?)",
                      [(key, kind, sha, now) for key, kind in marks])
+    aisles = receipt_aisles(conn, receipt_id)
     conn.execute("DELETE FROM receipt_lines WHERE receipt_id=?", (receipt_id,))
+    drop_unused_aisles(conn, aisles)
     conn.execute("DELETE FROM receipt_payments WHERE receipt_id=?", (receipt_id,))
     conn.execute("DELETE FROM receipt_slips WHERE receipt_id=?", (receipt_id,))
     conn.execute("DELETE FROM receipts WHERE id=?", (receipt_id,))
@@ -168,6 +170,7 @@ def write_parsed(conn: sqlite3.Connection, receipt_id: int, parsed: ParsedReceip
         if gap:
             raise ReceiptParseError(f"écart de {_euros(gap)}")
     store = conn.execute("SELECT store FROM receipts WHERE id=?", (receipt_id,)).fetchone()[0]
+    former_aisles = receipt_aisles(conn, receipt_id)
     conn.execute("DELETE FROM receipt_lines WHERE receipt_id=?", (receipt_id,))
     conn.execute("DELETE FROM receipt_payments WHERE receipt_id=?", (receipt_id,))
     lines = [(receipt_id, i, aisle_id(conn, store, line.aisle), line.label, line.quantity, line.unit_cents,
@@ -175,6 +178,7 @@ def write_parsed(conn: sqlite3.Connection, receipt_id: int, parsed: ParsedReceip
     conn.executemany(
         "INSERT INTO receipt_lines(receipt_id, rank, aisle_id, label, quantity, unit_cents, amount_cents, kind) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", lines)
+    drop_unused_aisles(conn, former_aisles)
     conn.executemany(
         "INSERT INTO receipt_payments(receipt_id, rank, method, amount_cents) VALUES (?, ?, ?, ?)",
         [(receipt_id, i, p.method, p.amount_cents) for i, p in enumerate(parsed.payments)])

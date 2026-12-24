@@ -218,7 +218,7 @@ function authenticatorView(state, ctx) {
  */
 function recheckOnce(node, ctx) {
   recheckAfterLink = false;
-  setTimeout(() => { if (node.isConnected) ctx.refresh(); }, RECHECK_MS);
+  setTimeout(() => { if (node.isConnected) ctx.refresh().catch(() => {}); }, RECHECK_MS);
 }
 
 function linkedView(state, notice, ctx) {

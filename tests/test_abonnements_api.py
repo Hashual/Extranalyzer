@@ -427,6 +427,49 @@ def test_upcoming_thirty_days(env):
     assert "SOCIETE ORION SALAIRE" not in {s["name"] for s in data["subscriptions"] + data["charges"]}
 
 
+def test_a_short_february_does_not_bring_the_next_payment_forward(env):
+    """Loyer du 30, vu le 26 février : l'échéance du 28 est suivie de celle du 30 mars, pas du 28."""
+    env.at(date(2026, 2, 26))
+    env.monthly("PRLV SEPA LOYER", 30, [-80000] * 6, "Logement", last=(2026, 1))
+    env.seen(date(2026, 2, 26))
+    up = env.get()["upcoming"]
+    assert ([u["date"] for u in up["items"]], up["total"]) == (["2026-02-28"], "800.00")
+
+
+@pytest.mark.parametrize("today, dates", [
+    (date(2026, 2, 26), ["2026-02-28"]),            # le 31 mars, et non le 28
+    (date(2026, 4, 30), []),                        # le 31 mai : dans 31 jours
+    (date(2026, 5, 1), ["2026-05-31"]),
+    (date(2026, 6, 30), []),
+])
+def test_payment_on_the_last_day_of_the_month(env, today, dates):
+    """Loyer du 31, prélevé le dernier jour des mois plus courts."""
+    env.at(today)
+    done = today if today.day == calendar.monthrange(today.year, today.month)[1] else today.replace(day=1) - timedelta(1)
+    env.monthly("PRLV SEPA LOYER", 31, [-120000] * 6, "Logement", last=(done.year, done.month))
+    env.seen(today)
+    up = env.get()["upcoming"]
+    assert ([u["date"] for u in up["items"]], up["total"]) == (dates, f"{1200 * len(dates)}.00")
+
+
+@pytest.mark.parametrize("counts, monthly, doubled", [
+    ([1] * 14 + [2] * 3, "39.98", 0),               # deuxième ligne ajoutée : trois échéances en font la règle
+    ([1] * 14 + [2] * 2, "19.99", 1),               # peut encore être un débit en double
+    ([2] * 12, "39.98", 0),
+    ([2] * 12 + [1] * 3, "19.99", 0),               # deuxième ligne résiliée
+])
+def test_second_line_at_the_same_price(env, counts, monthly, doubled):
+    for line in range(2):
+        for back, count in enumerate(reversed(counts)):
+            if count > line:
+                y, m = divmod(2025 * 12 + 5 - back, 12)
+                env.tx(date(y, m + 1, 8), -1999, "PRLV SEPA MOBILE FICTIF")
+    env.seen()
+    data = env.get()
+    assert every(data)["PRLV SEPA MOBILE FICTIF"]["monthly"] == monthly
+    assert bool(alerts(data, "duplicate")) == bool(doubled)
+
+
 def test_refunds_are_not_income(env):
     env.monthly("VIR MUTUELLE REMBOURSEMENT", 5, [1500] * 6, "Santé")
     env.monthly("VIR DE LIVRET", 6, [5000] * 6, "Épargne/Livret Bleu")

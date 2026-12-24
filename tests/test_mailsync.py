@@ -3,6 +3,7 @@ import imaplib
 import re
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -364,6 +365,38 @@ def test_mail_with_too_many_pdfs_is_bounded(tmp_path, write, monkeypatch):
         "messages": 2, "files": 5, "error": mailsync.TOO_MANY}
     assert rows(write, "SELECT last_uid, last_error FROM mail_sync") == [(2, mailsync.TOO_MANY)]
     assert sync_once(cfg(), write, tmp_path / "r", [], imap) == {"messages": 0, "files": 0, "error": None}
+
+
+_HEAD = b"Message-ID: <piege@test>\r\nMIME-Version: 1.0\r\n"
+_PARTS = _HEAD + b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+TRAPS = {
+    "lignes vides": _HEAD + b"\r\n" * 5_000_000,
+    "retours chariot": _HEAD + b"\r\n" + b"\r" * 5_000_000,
+    "paramètres": _HEAD + b"Content-Type: application/pdf" + b"; a=b" * 80_000 + b"\r\n\r\nx",
+    "en-tête replié": _HEAD + b"Content-Disposition: attachment;\r\n" + (b" " + b";" * 990 + b"\r\n") * 40 + b"\r\nx",
+    "parties vides": _PARTS + b"--b\r\n\r\n\r\n" * 2000 + b"--b--\r\n",
+    "beaucoup d'en-têtes": _PARTS + (b"--b\r\nContent-Type: application/pdf; a=\"" + b"x" * 1900 + b"\"\r\n\r\nx\r\n") * 40
+                           + b"--b--\r\n",
+}
+
+
+@pytest.mark.parametrize("trap", TRAPS)
+def test_small_mail_that_costs_a_lot_is_refused_at_once(tmp_path, write, trap):
+    """Sous la taille permise, ces mails épuisaient la mémoire du conteneur ou occupaient la relève pendant des heures,
+    puis recommençaient au démarrage suivant."""
+    started = time.monotonic()
+    result = sync_once(BOTH, write, tmp_path / "r", [], two_boxes(TRAPS[trap]))
+    assert result["error"] == UNREADABLE and time.monotonic() - started < 20
+    assert_everything_else_is_fetched(write, UNREADABLE)
+
+
+def test_long_headers_of_an_ordinary_mail_are_accepted():
+    """Signature DKIM, chemin parcouru, nom de fichier accentué : longs, mais légitimes."""
+    raw = make_mail(1).replace(b"Subject:", b"DKIM-Signature: v=1;\r\n" + (b" " + b"B" * 900 + b"\r\n") * 5
+                               + b"Subject:", 1)
+    msg = email.message.EmailMessage()
+    msg.add_attachment(b"%PDF-1.4\n", maintype="application", subtype="pdf", filename="é" * 200 + ".pdf")
+    assert [len(mailsync._parse_message(m)[1]) for m in (raw, msg.as_bytes())] == [2, 1]
 
 
 def test_largest_accepted_attachment_fits_in_the_message_limit():

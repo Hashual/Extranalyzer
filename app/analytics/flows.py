@@ -5,8 +5,9 @@ répartition détaillée et taux d'épargne. Tout est en centimes entiers (sauf 
 débits à classer. Les crédits à classer ne sont pas des revenus.
 
 Les analyses dans le temps se limitent à la période *couverte* : de la première opération au plus tôt, à aujourd'hui ou
-à la fin du mois de la dernière opération au plus tard (un relevé importé couvre son mois). Une période de l'an 1 à
-l'an 9999 ne coûte donc pas plus cher que les données elles-mêmes, et un jour inconnu n'est pas un jour à 0 €.
+à la fin du mois de la dernière opération au plus tard (un relevé importé couvre son mois) ; dans le mois en cours, au
+dernier jour connu si les données ont du retard. Une période de l'an 1 à l'an 9999 ne coûte donc pas plus cher que les
+données elles-mêmes, et un jour inconnu n'est pas un jour à 0 €.
 """
 import calendar
 import json
@@ -14,6 +15,7 @@ import sqlite3
 from collections import defaultdict
 from datetime import date, timedelta
 
+from app.analytics.coverage import STALE_DAYS, last_covered
 from app.analytics.periods import Period, month_keys
 from app.analytics.recurring import recurring
 from app.analytics.totals import (ANALYSIS_FROM, EFFECTIVE_KIND, SIGNED_AMOUNT, UNCLASSIFIED, category_rank,
@@ -217,7 +219,7 @@ def _flow(nets: dict, categories: _Categories, breakdown: list[dict]) -> dict:
 
 # --- Rythme du mois ----------------------------------------------------------------------------------
 
-def _rhythm(ops: _Operations, first: date, last: date, as_of: date, today: date) -> dict:
+def _rhythm(ops: _Operations, first: date, last: date, as_of: date, in_progress: bool) -> dict:
     """Dépense cumulée du mois de `as_of`, face au mois précédent et à la moyenne des mois d'avant.
 
     La fin d'un mois court se compare à la fin des mois longs : au dernier jour, la moyenne est celle des totaux.
@@ -229,7 +231,6 @@ def _rhythm(ops: _Operations, first: date, last: date, as_of: date, today: date)
     history = {m: ops.cumulated(m, _month_end(m)) for m in sorted(set(starts))
                if m < month and first <= m + timedelta(days=EDGE_DAYS) and _month_key(m) in ops.months}
     average = usual = projection = None
-    in_progress = as_of == today
     if history:
         average = [round(sum(c[-1] if day == size else c[min(day, len(c)) - 1] for c in history.values())
                          / len(history)) for day in range(1, size + 1)]
@@ -353,7 +354,14 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
         return result
     first, last = bounds
     span = Period(max(p.start, first), min(p.end, last))                         # opérations de la période
-    covered = Period(max(p.start, first), min(p.end, today, _month_end(last)))   # sa partie écoulée et connue
+    # Dernier mois de données, en cours ou non : s'il s'arrête trop tôt (même tolérance que l'onglet Budget), les jours
+    # d'après sont inconnus.
+    until = max(last, date.fromisoformat(last_covered(conn, account_ids) or last.isoformat()))
+    known = min(today, _month_end(last))
+    stale = (known - until).days > STALE_DAYS
+    if stale:
+        known = until
+    covered = Period(max(p.start, first), min(p.end, known))                     # sa partie écoulée et connue
     elapsed = covered.start <= covered.end
     # Lecture élargie aux mois d'avant, qui donnent le rythme habituel.
     since = min(span.start, _shift_month(covered.end, -HISTORY_MONTHS)) if elapsed else span.start
@@ -371,6 +379,9 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
         ahead = _shift_month(covered.end, RECURRING_MONTHS) - timedelta(days=1)
         habits = Period(min(recent.start, _shift_month(covered.end, -RECURRING_MONTHS)),
                         max(covered.end, min(last, ahead)))
-        result.update(rhythm=_rhythm(ops, first, last, covered.end, today), calendar=_calendar(ops, p, covered),
+        rhythm = _rhythm(ops, first, last, covered.end,
+                         covered.end == known and _month_key(known) == _month_key(today))
+        rhythm["stale"] = stale and covered.end == known
+        result.update(rhythm=rhythm, calendar=_calendar(ops, p, covered),
                       weekdays=_weekdays(ops, recent, *_scheduled(conn, habits, recent, account_ids)))
     return result

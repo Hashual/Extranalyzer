@@ -178,7 +178,10 @@ def test_hostile_pdf_is_a_clean_error_and_next_one_is_read(tmp_path, isolated, c
 def test_abandoned_analysis_is_tried_again_on_request(tmp_path, isolated, monkeypatch):
     """L'abandon peut tenir à une machine surchargée : redéposer le ticket doit vraiment le relire."""
     pdf = pdf_file(tmp_path, b"ticket A")
-    monkeypatch.setattr(isolated, "_timeout_s", 0)
+
+    def too_slow(worker, path, timeout):
+        raise TimeoutError
+    monkeypatch.setattr(isolation._Worker, "ask", too_slow)         # un délai nul laisserait parfois passer la réponse
     with pytest.raises(ReceiptParseError, match=TOO_LONG):
         isolated.kind(pdf)
     monkeypatch.undo()

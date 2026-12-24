@@ -21,6 +21,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 
+from app.analytics.coverage import STALE_DAYS, last_covered
 from app.analytics.periods import Period, clip_month, month_keys
 from app.analytics.recurring import recurring
 from app.analytics.totals import ANALYSIS_FROM, EFFECTIVE_KIND, UNCLASSIFIED, scope_clause, totals
@@ -29,7 +30,6 @@ from app.store.repo import fold
 
 HISTORY_MONTHS = 6
 EDGE_DAYS = 5                   # un mois dont il manque plus de jours à un bout des données n'est pas complet
-STALE_DAYS = 5                  # retard des données toléré : week-end, délai de la banque
 RISK_MARGIN = 1.10              # dépensé > attendu × 1,1 : à surveiller
 RISK_MIN_CENTS = 500            # … et d'au moins 5 €, pour ne pas alerter sur des centimes
 SMALL_PURCHASE_CENTS = 1500     # « petits achats » : moins de 15 €
@@ -113,21 +113,6 @@ class Targets:
         return found
 
 
-def _last_covered(conn: sqlite3.Connection, account_ids: list[int] | None) -> str | None:
-    """Dernier jour couvert par un relevé retenu ou une synchro réussie des comptes choisis : sans lui, une semaine
-    sans dépense sur un compte à jour passerait pour des données manquantes."""
-    chosen, params = "a.kind = 'checking'", []
-    if account_ids is not None:
-        chosen, params = f"a.id IN ({','.join('?' * len(account_ids))})", list(account_ids)
-    return conn.execute(
-        f"""SELECT MAX(day) FROM (
-                SELECT s.statement_date AS day FROM sections s JOIN accounts a ON a.id = s.account_id
-                WHERE s.status = 'ok' AND {chosen}
-                UNION ALL
-                SELECT substr(e.last_sync_at, 1, 10) FROM external_accounts e JOIN accounts a ON a.id = e.account_id
-                WHERE e.ignored = 0 AND {chosen})""", params * 2).fetchone()[0]
-
-
 class Spend:
     """Dépenses par catégorie racine (None : débits à classer) et par jour, sur [start, end] ; dates de la première et
     de la dernière opération, et dernier jour que les données couvrent (`until`)."""
@@ -153,7 +138,7 @@ class Spend:
         where, params = scope_clause(everything, account_ids)
         self.first, self.last = conn.execute(
             f"SELECT MIN(t.op_date), MAX(t.op_date) {ANALYSIS_FROM} WHERE {where}", params).fetchone()
-        until = max(filter(None, (self.last, _last_covered(conn, account_ids))), default=None)
+        until = max(filter(None, (self.last, last_covered(conn, account_ids))), default=None)
         self.until = None if until is None else date.fromisoformat(until)
 
     def window(self, cat: int | None, month: str, d1: int, d2: int) -> int:
@@ -262,15 +247,19 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
     data_until = None if spend.until is None else min(spend.until, today)
     stale = in_progress and data_until is not None and (today - data_until).days > STALE_DAYS
     known = data_until if stale else today              # dernier jour dont les dépenses sont connues
-    rows = []
+    rows, total_spent, months = [], 0, month_keys(p)
     for cid, name in [*budget_categories(conn), (None, UNCLASSIFIED)]:
         target = expected = remaining = None
         spent = spend.between(cid, p)
-        for mk in month_keys(p):
+        total_spent += spent
+        tracked, months_tracked, left_tracked = 0, 0, 0.0        # mois qui ont un objectif : seuls comparables à lui
+        for mk in months:
             mp = clip_month(p, mk)
             monthly = targets.get(cid, mk) if cid is not None else None
             if monthly is not None:
                 target = (target or 0) + monthly * habits.share(cid, mk, mp.start.day, mp.end.day)
+                tracked += spend.window(cid, mk, mp.start.day, mp.end.day)
+                months_tracked += 1
             if in_progress:
                 if monthly is not None and mp.start <= known:
                     elapsed = habits.share(cid, mk, mp.start.day, min(mp.end, known).day)
@@ -278,8 +267,12 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
                 if mp.end > known:
                     left = habits.typical(cid, mk, max(mp.start, known + timedelta(days=1)).day, mp.end.day)
                     remaining = None if left is None else (remaining or 0) + left
+                    if monthly is not None:
+                        left_tracked += left or 0
         if in_progress and remaining is None and hist:
             remaining = 0.0
+        if target is not None:
+            spent, remaining = tracked, None if remaining is None else left_tracked
         projection = spent + remaining if in_progress and remaining is not None else None
         if cid is None and not spent and not projection:
             continue                                    # pas de ligne « À classer » vide
@@ -290,6 +283,7 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
             "expected": _cents(expected), "projection": _cents(projection),
             "monthly_target": None if cid is None else targets.get(cid, month_of(min(max(today, p.start), p.end))),
             "status": _status(target_c, spent, expected, projection),
+            "partial": 0 < months_tracked < len(months),          # des mois de la période n'ont pas d'objectif
         })
     budgeted = [r for r in rows if r["target"] is not None]
     days_left = (p.end - today).days + 1 if in_progress else 0
@@ -313,7 +307,7 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
         "totals": {
             "target": total_target if budgeted else None,
             "spent_budgeted": spent_budgeted,
-            "spent_unbudgeted": sum(r["spent"] for r in rows if r["target"] is None),
+            "spent_unbudgeted": total_spent - spent_budgeted,
             "expected": sum(expected) if expected else None,
             "projection": sum(proj) if in_progress and len(proj) == len(budgeted) and budgeted else None,
             "per_day": (total_target - spent_budgeted) / days_left if budgeted and days_left and not stale else None,
@@ -404,10 +398,11 @@ def insights(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None,
     t = totals(conn, p, account_ids)
     expenses = int(t.expenses * 100)
     merchants, (small_count, small_total) = ([], (0, 0)) if empty else _top_merchants(conn, p, account_ids)
-    months_in_period = len(month_keys(p))
+    known_end = max(p.start, min(p.end, today))        # « Année » ou « Trimestre » en cours : pas de mois à venir
+    months_in_period = len(month_keys(Period(p.start, known_end)))
 
-    year = Period(_month_period(_shift(month_of(p.end), -11)).start, p.end)   # 12 mois finissant avec la période
-    active_from = _shift(month_of(p.end), -1)
+    year = Period(_month_period(_shift(month_of(known_end), -11)).start, known_end)     # 12 mois jusque-là
+    active_from = _shift(month_of(known_end), -1)
     subs = [r for r in recurring(conn, year, account_ids) if r["last_month"] >= active_from]
     subscriptions = [{"label": r["label_norm"], "name": merchant_name(r["label_norm"]),
                       "monthly": int(r["current_amount"] * 100), "yearly": int(r["current_amount"] * 100) * 12,

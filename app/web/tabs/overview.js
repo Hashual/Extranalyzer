@@ -292,7 +292,8 @@ function upcomingCard(ctx) {
         el("span", { className: "label", text: item.name, title: item.name }),
         el("span", { className: "amount", text: `${item.variable ? "≈ " : ""}${money(item.amount, "expense")}` })))),
       el("button", { type: "button", className: "link",
-        text: rest > 0 ? `Voir les ${rest} autres et les alertes` : "Voir tous les abonnements", on: { click: open } }));
+        text: rest > 1 ? `Voir les ${rest} autres et les alertes`
+          : rest === 1 ? "Voir l'autre échéance et les alertes" : "Voir tous les abonnements", on: { click: open } }));
   };
   load().catch((e) => show(el("p", { className: "error", text: `Échéances indisponibles : ${e.message}` })));
   return node;

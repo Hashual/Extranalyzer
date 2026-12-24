@@ -316,7 +316,10 @@ function rhythmNotes(r) {
   }
   if (r.usual === null) notes.push(note("Il faut au moins un mois complet de données avant celui-ci pour comparer."));
   // Relevé pas encore importé ou synchronisation arrêtée : le mois paraîtrait trop calme.
-  if (addDays(r.last_operation, 4) < r.as_of) {
+  if (r.stale) {
+    notes.push(note(`Données connues jusqu'au ${dayName(r.as_of)}\u00a0: les jours suivants ne sont pas comptés. Déposez ` +
+      "le dernier relevé ou relancez la synchro."));
+  } else if (addDays(r.last_operation, 4) < r.as_of) {
     notes.push(note(`Dernière opération connue\u00a0: le ${dayName(r.last_operation)}.`));
   }
   return notes;

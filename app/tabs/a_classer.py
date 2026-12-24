@@ -5,6 +5,7 @@ groupée des suggestions.
 Périmètre : celui de la barre (période, comptes) ; jambes miroir exclues (elles suivent leur source).
 """
 import sqlite3
+import threading
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -20,6 +21,8 @@ from app.tabs.registry import Tab
 from app.web_json import to_jsonable
 
 router = APIRouter()
+# Chaque validation repasse toute la chaîne. Verrou servi à tour de rôle : celui de SQLite abandonne après 30 s.
+_one_at_a_time = threading.Lock()
 Conn = Annotated[sqlite3.Connection, Depends(get_conn)]
 
 GROUP_FROM = "FROM transactions t JOIN accounts a ON a.id = t.account_id"
@@ -93,7 +96,7 @@ def classify(body: ClassifyBody, conn: Conn, s: Annotated[Scope, Depends(scope)]
         raise HTTPException(404, "aucune opération à classer pour ce libellé sur la période")
 
     rule_id = None
-    with conn:          # valide si tout réussit, annule sinon (HTTPException comprise)
+    with _one_at_a_time, conn:          # valide si tout réussit, annule sinon (HTTPException comprise)
         if body.create_rule:
             pattern = (body.pattern if body.pattern is not None else body.label_norm).strip()
             try:
@@ -127,7 +130,7 @@ def accept_suggestions(body: AcceptBody, conn: Conn, s: Annotated[Scope, Depends
     where, params = scope_clause(s.period, s.account_ids)
     choices = {item.label_norm: item.category_id for item in body.items}
     classified = 0
-    with conn:          # valide si tout réussit, annule sinon
+    with _one_at_a_time, conn:          # valide si tout réussit, annule sinon
         for label_norm, category_id in choices.items():        # un groupe par requête : pas de IN (...) géant
             tx_ids = [row[0] for row in conn.execute(
                 f"SELECT t.id {GROUP_FROM} WHERE {where} AND t.category_id IS NULL AND t.label_norm = ?",

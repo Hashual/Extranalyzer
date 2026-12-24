@@ -240,6 +240,19 @@ def test_dashboard_current_value_excludes_hidden_mints(conn):
     assert sum(p["value"] for p in d["allocation"]["by_asset"]) == d["crypto"]["value"]
 
 
+def test_series_excludes_hidden_mints_like_the_current_value(conn):
+    """Un jeton masqué quitte toute la courbe : sinon elle finirait au-dessus de la valeur affichée, puis chuterait."""
+    w = _wallet(conn)
+    for day, token in (("01", 50_000), ("03", 60_000)):
+        s = _snap(conn, w, f"2026-02-{day}T08:00:00+00:00", 100_000 + token)
+        _pos(conn, s, "sol", 100_000)
+        _pos(conn, s, "token", token, mint="hid", symbol="HID")
+    days = date(2026, 2, 1), date(2026, 2, 4)
+    assert [p["crypto"] for p in h.series(conn, *days)] == [150_000, 150_000, 160_000, 160_000]
+    conn.execute("INSERT INTO hidden_mints(mint) VALUES ('hid')")
+    assert [p["crypto"] for p in h.series(conn, *days)] == [100_000] * 4
+
+
 def test_dashboard_value_matches_overview_when_mint_hidden_before_snapshot(conn):
     from app.sources.solana.wallets import overview
     w = _wallet(conn)

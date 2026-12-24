@@ -103,7 +103,7 @@
 /* --- Réinitialisation minimale ------------------------------------------------------------------ */
 @layer reset {
   /* Dans la couche la plus faible : toute autre couche la surcharge sans !important. */
-  :where(*, *::before, *::after) { box-sizing: border-box; }
+  *, *::before, *::after { box-sizing: border-box; }      /* :where() ignorerait les pseudo-éléments */
 
   :where(body) { margin: 0; }
 
@@ -496,6 +496,9 @@
     & p { margin: 0; font-size: var(--text-s); }
   }
 
+  /* Montants masqués à l'instant : ceux de l'ancien affichage, le temps que le nouveau arrive. */
+  .is-hiding { filter: blur(0.75rem); }
+
   .is-loading {
     opacity: 0.55;
     transition: opacity 0.15s;
@@ -569,6 +572,7 @@
     .bar { flex-wrap: nowrap; }
 
     #bank-alert {
+      display: inline-block;            /* les points de suspension n'existent pas dans une boîte flexible */
       max-inline-size: 11rem;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -860,7 +864,7 @@
         position-try-fallbacks: flip-inline, flip-block;
       }
 
-      .stepper { anchor-name: --period; }
+      .stepper, #accounts-button { anchor-name: --period; }      /* jamais affichés ensemble */
       #period-panel { position-anchor: --period; position-area: block-end span-inline-end; }
       .privacy { anchor-name: --privacy; }
       #privacy-menu { position-anchor: --privacy; position-area: block-end span-inline-start; }
@@ -876,7 +880,7 @@
     &:is(:popover-open, .is-open) { display: flex; }
 
     & > .menu-fields { margin-block-start: var(--space-s); }
-    & .field-label { margin-block-end: -0.3rem; }
+    & label.field-label { margin-block-end: -0.3rem; }
   }
 
   .sheet-head {
@@ -919,7 +923,7 @@
     & > button { border: none; }
   }
 
-  .privacy-toggle[aria-pressed="true"] {
+  .privacy-toggle.on {
     background: var(--accent-soft);
     color: var(--accent);
   }
@@ -1236,7 +1240,7 @@
     margin-block-end: var(--space-m);
 
     & button[aria-pressed="true"],
-    &[aria-pressed="true"] {
+    &.on {
       border-color: var(--accent);
       color: var(--accent);
     }
@@ -1853,23 +1857,11 @@
     & :is(h2, p) { margin: 0 0 var(--space-s); }
   }
 
-  .wallet-title {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--space-m);
-  }
-
   .wallet-address {
     font-size: var(--text-s);
     font-weight: 400;
     font-family: var(--font-mono);
     color: var(--muted);
-  }
-
-  .wallet-total {
-    margin: 0 0 var(--space-s);
-    font-size: 1.15rem;
   }
 
   .wallet-table {
@@ -1878,8 +1870,9 @@
     & td { white-space: nowrap; }
     & .token-name { display: block; font-size: 0.8rem; }
     & .position-part td:first-child { padding-inline-start: 1.5rem; }   /* détail d'un actif regroupé */
-    & button.link[aria-expanded]::after { content: " ▸" / ""; }
-    & button.link[aria-expanded="true"]::after { content: " ▾" / ""; }
+    /* Sans texte alternatif d'abord : iOS 17.0 à 17.3 et Firefox 125 à 127 ignorent la seconde forme. */
+    & button.link[aria-expanded]::after { content: " ▸"; content: " ▸" / ""; }
+    & button.link[aria-expanded="true"]::after { content: " ▾"; content: " ▾" / ""; }
   }
 
   /* Onglet Épargne : tableau de bord */
@@ -2666,7 +2659,6 @@
       position: absolute;
       inset-block-start: 0.4rem;
       inset-inline-start: 0;
-      box-sizing: border-box;
       inline-size: calc(0.6rem + 2px);
       block-size: calc(0.6rem + 2px);
       background: var(--chart-1);
@@ -2753,6 +2745,7 @@
     overflow-wrap: anywhere;
 
     &::before {
+      content: "▸";
       content: "▸" / "";
       position: absolute;
       inset-inline-start: 0;
@@ -2760,7 +2753,7 @@
     }
   }
 
-  .abonnements-item[open] .abonnements-name::before { content: "▾" / ""; }
+  .abonnements-item[open] .abonnements-name::before { content: "▾"; content: "▾" / ""; }
 
   .abonnements-price {
     font-weight: 600;
@@ -3167,8 +3160,7 @@
       --chart-3: #00b894;
     }
 
-    /* #page-scope : la période de la barre, qui ne concerne pas ce bilan. */
-    body:has(.bilan) :is(.bar, .side, .bottom-nav, .toasts, .viz-tip, #page-scope) { display: none; }
+    body:has(.bilan) :is(.bar, .side, .bottom-nav, .toasts, .viz-tip) { display: none; }
 
     .bilan {
       /* Sans cela, les navigateurs retirent les fonds : barres, marches et légende disparaîtraient. */

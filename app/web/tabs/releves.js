@@ -2,7 +2,7 @@
 // suppression d'un relevé et ré-analyse de tous les relevés (routes du cœur /sections/{id}/resolve,
 // DELETE /documents/{id} et /reanalyse).
 import { icon } from "../icons.js";
-import { confirmDialog, el, emptyNote, formatDate, formatMonth, money, section } from "../ui.js";
+import { confirmDialog, el, emptyNote, formatDate, formatMonth, maskEuros, money, section } from "../ui.js";
 
 export const id = "releves";
 export const title = "Relevés";
@@ -26,7 +26,7 @@ function account(s) {
 }
 
 function sectionNote(s) {
-  if (s.status === "error") return s.message || (s.gap ? `écart de ${money(s.gap, "balance")}` : "écart de réconciliation");
+  if (s.status === "error") return maskEuros(s.message, "balance") || (s.gap ? `écart de ${money(s.gap, "balance")}` : "écart de réconciliation");
   if (s.status === "conflict" && !s.other_ok) {
     return "Aucune version de ce relevé n'est retenue (la précédente a été supprimée).";
   }
@@ -153,7 +153,7 @@ function reportsCard(reports, documents) {
     if (r.error) lines.push(`${name} : ${r.error}`);
     for (const s of r.sections) {
       const status = STATUS[s.status] || s.status;
-      const gap = s.status === "error" ? ` (${s.message || `écart ${money(s.gap, "balance")}`})` : "";
+      const gap = s.status === "error" ? ` (${maskEuros(s.message, "balance") || `écart ${money(s.gap, "balance")}`})` : "";
       const orphaned = s.orphaned_overrides > 0 ? ` — ${orphanedNote(s.orphaned_overrides)}` : "";
       lines.push(`${name} — ••${s.number_tail} au ${formatDate(s.statement_date)} : ${status}${gap}${orphaned}`);
     }

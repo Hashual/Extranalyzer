@@ -133,14 +133,17 @@ function addBankCard(data, ctx) {
   }
 
   async function load() {
-    info.textContent = "Chargement de la liste des banques…";
+    const asked = country.value;
+    banks = [];
     list.replaceChildren();
+    info.textContent = "Chargement de la liste des banques…";
     try {
-      banks = (await ctx.api.get("/tabs/banque/aspsps", { country: country.value })).aspsps;
+      const { aspsps } = await ctx.api.get("/tabs/banque/aspsps", { country: asked });
+      if (country.value !== asked) return;        // autre pays choisi entre-temps : sa liste arrive
+      banks = aspsps;
       fill();
     } catch (e) {
-      banks = [];
-      info.textContent = e.message;
+      if (country.value === asked) info.textContent = e.message;
     }
   }
 

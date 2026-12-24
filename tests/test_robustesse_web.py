@@ -463,3 +463,27 @@ def test_bank_sync_waits_for_a_concurrent_write(busy):
     summary = sync(lambda fn: fn(busy), lambda fn: fn(busy), None, "planifiée", lambda conn, ids: None,
                    lambda: datetime(2025, 2, 1, tzinfo=timezone.utc))
     assert busy.execute("SELECT COUNT(*) FROM sync_runs WHERE id = ?", (summary.run_id,)).fetchone()[0] == 1
+
+
+def test_classifications_sent_together_wait_their_turn(db, client, monkeypatch):
+    """Validations enchaînées dans « À classer » : le verrou de SQLite abandonne au bout d'un délai, le nôtre non."""
+    for label in ("CB UN", "CB DEUX", "CB TROIS"):
+        _add_tx(db, label)
+    category = _category(db)
+    monkeypatch.setattr("app.store.db.BUSY_TIMEOUT_S", 0.2)
+    monkeypatch.setattr("app.tabs.a_classer.reclassify", lambda conn: time.sleep(0.5))
+
+    def classify(label):
+        return client.post("/api/tabs/a_classer/classify", headers=H, params={**JAN, "accounts": "1"},
+                           json={"label_norm": label, "category_id": category, "create_rule": False}).status_code
+    with ThreadPoolExecutor(3) as pool:
+        assert list(pool.map(classify, ("CB UN", "CB DEUX", "CB TROIS"))) == [200, 200, 200]
+
+
+def test_database_side_files_stay_between_two_requests(settings):
+    """Recréés à chaque requête, ils rendraient l'application illisible dès que le disque est plein."""
+    side = settings.data_dir / "extranalyzer.db-shm"
+    with TestClient(create_app(settings, start_mail_thread=False)) as client:
+        _login(client)
+        assert client.get("/api/meta").status_code == 200 and side.exists()
+    assert not side.exists()

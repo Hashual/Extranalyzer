@@ -212,7 +212,7 @@ function suggestionsFilter(rows, onChange) {
   const apply = () => {
     rows.forEach((r) => { r.node.hidden = only && r.group.suggested_category_id === null; });
     button.textContent = only ? `Tout afficher (${rows.length})` : `Suggestions seulement (${withSuggestion})`;
-    button.setAttribute("aria-pressed", only ? "true" : "false");
+    button.classList.toggle("on", only);           // pas d'aria-pressed : le libellé change déjà
     onChange();
   };
   button.addEventListener("click", () => {
@@ -241,6 +241,9 @@ export async function render(container, ctx) {
                     "Une règle classe aussi les opérations à classer des autres périodes." }),
     acceptAll(rows, ctx).node,
     el("ul", { className: "group-list" }, rows.map((r) => r.node)));
-  if (focusRow !== null) rows[Math.min(focusRow, rows.length - 1)].picker.nodes[0].focus({ preventScroll: true });
+  if (focusRow !== null) {
+    const shown = (r) => !r.node.hidden;            // « Suggestions seulement » cache des lignes
+    (rows.slice(focusRow).find(shown) || rows.findLast(shown))?.picker.nodes[0].focus({ preventScroll: true });
+  }
   focusRow = null;
 }

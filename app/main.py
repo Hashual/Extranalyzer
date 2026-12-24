@@ -243,6 +243,10 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        # Gardée ouverte : sans aucune connexion, SQLite efface ses fichiers -wal et -shm, que la requête suivante recrée.
+        # Disque plein, elle échouerait même pour lire. La lecture est ce qui les fait ouvrir.
+        keeper = connect(db_path, check_same_thread=False)
+        keeper.execute("SELECT 1 FROM categories LIMIT 1").fetchone()
         schedulers = [s for s in (scheduler, solana_scheduler, kraken_scheduler, traderepublic_scheduler)
                       if s is not None]
         for task in schedulers:
@@ -256,6 +260,7 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
                 task.stop()
             pending.stop(timeout=5)
             mail.stop()
+            keeper.close()
 
     app = FastAPI(title="Extranalyzer", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.db_path = db_path

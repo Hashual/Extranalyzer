@@ -68,6 +68,7 @@ def reclassify(conn: sqlite3.Connection, threshold: float | None = None) -> dict
         raise ValueError(f"seuil hors de ]0, 1] : {threshold!r}")
     undo_invalid_pairs(conn)
     apply_rules(conn)
+    undo_invalid_pairs(conn)            # prélèvement qui n'est plus classé en épargne : sa règle a changé ou disparu
     pair_internal_transfers(conn)
     classify_paired_sources(conn)
     model, suggested, unclassified = _apply_model(conn, threshold)

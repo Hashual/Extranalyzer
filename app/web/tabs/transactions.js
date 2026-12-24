@@ -1,6 +1,7 @@
 // Onglet « Transactions » : tableau filtrable (texte ou montant, catégorie), triable et paginé, avec reclassement et
 // export CSV. Les filtres vivent dans les paramètres de l'onglet (hash de l'URL) : q, category, sort, page.
 import { icon } from "../icons.js";
+import { isMasked } from "../privacy.js";
 import { amount, el, emptyNote, scopeParams, transactionsTable } from "../ui.js";
 
 export const id = "transactions";
@@ -23,7 +24,7 @@ function filters(ctx, meta, current) {
     ctx.navigate("transactions", params);
   };
 
-  const search = el("input", { type: "search", value: current.q || "", placeholder: "Libellé ou montant",
+  const search = el("input", { type: "search", value: current.q || "", maxLength: 200, placeholder: "Libellé ou montant",
                                attrs: { "aria-label": "Rechercher un libellé ou un montant", enterkeyhint: "search" } });
   search.addEventListener("change", () => apply({ q: search.value.trim() }));
 
@@ -44,7 +45,7 @@ function filters(ctx, meta, current) {
   sort.value = current.sort || "date_desc";
   sort.addEventListener("change", () => apply({ sort: sort.value }));
 
-  return { node: el("div", { className: "filters" }, search, category, sort), apply };
+  return { node: el("div", { className: "filters" }, search, category, sort), search, apply };
 }
 
 function pager(data, apply) {
@@ -56,14 +57,23 @@ function pager(data, apply) {
 }
 
 /** Nombre d'opérations et sommes de toute la liste filtrée (pas seulement de la page), avec l'export. */
-function summary(data, params) {
-  const query = new URLSearchParams(params);
-  query.delete("page");
+function summary(data, params, search) {
+  // Adresse calculée au clic : une recherche tapée sans être validée compte aussi.
+  const exportUrl = () => {
+    const query = new URLSearchParams(params);
+    query.delete("page");
+    query.delete("q");
+    if (search.value.trim()) query.set("q", search.value.trim());
+    return `/api/tabs/transactions/export.csv?${query}`;
+  };
+  // Une somme mêle parfois plusieurs natures (dépenses et épargne) : masquée si l'une d'elles l'est.
+  const kind = (kinds, usual) => kinds.find(isMasked) ?? usual;
   return el("div", { className: "list-summary" },
     el("p", {}, el("strong", { text: `${data.total} opération${data.total > 1 ? "s" : ""}` }),
-      Number(data.debits) ? amount(data.debits, "expense") : null,
-      Number(data.credits) ? amount(data.credits, "income") : null),
-    data.total ? el("a", { className: "button", href: `/api/tabs/transactions/export.csv?${query}`,
+      Number(data.debits) ? amount(data.debits, kind(data.debit_kinds, "expense")) : null,
+      Number(data.credits) ? amount(data.credits, kind(data.credit_kinds, "income")) : null),
+    data.total ? el("a", { className: "button", href: exportUrl(),
+      on: { click: (event) => { event.currentTarget.href = exportUrl(); } },
       attrs: { download: "" }, title: "Télécharger toute la liste filtrée pour un tableur" },
     icon("download"), "Exporter (CSV)") : null);
 }
@@ -80,7 +90,7 @@ export async function render(container, ctx) {
   if (current.category) params.category = current.category;
 
   const [data, meta] = await Promise.all([ctx.api.get("/tabs/transactions/list", params), ctx.api.get("/meta")]);
-  const { node, apply } = filters(ctx, meta, current);
+  const { node, search, apply } = filters(ctx, meta, current);
   const reclass = async (tx, categoryId) => {
     await ctx.api.post(`/tabs/transactions/${tx.id}/category`, { category_id: categoryId });
     await ctx.refresh();
@@ -88,7 +98,7 @@ export async function render(container, ctx) {
 
   container.replaceChildren(
     node,
-    summary(data, params),
+    summary(data, params, search),
     data.items.length
       ? transactionsTable(data.items, { categories: meta.categories, accounts: meta.accounts, reclass })
       : emptyNote("Aucune opération ne correspond."),

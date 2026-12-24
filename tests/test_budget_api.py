@@ -149,6 +149,35 @@ def test_partial_month_target_uses_habits(env):
     assert rows["Courses"]["target"] == "100.00"             # la moitié des courses tombe avant le 10
 
 
+def test_target_set_during_the_period_only_judges_its_own_months(env):
+    """Objectif posé en avril, vue Année : les dépenses de janvier à mars n'y sont pas comparées."""
+    client, _, cat = env
+    set_targets(client, cat, "2025-04", Logement="650", Courses="300")
+    april = rows_by_name(get(client, "/summary", **APRIL))["Courses"]
+    s = get(client, "/summary", start="2025-01-01", end="2025-12-31")
+    year = rows_by_name(s)
+    assert (april["spent"], april["projection"], april["partial"]) == ("150.00", "250.00", False)
+    assert (year["Courses"]["spent"], year["Courses"]["status"], year["Courses"]["partial"]) == ("150.00", "ok", True)
+    # Neuf mois à 300 € ; 100 € encore attendus fin avril puis 200 € par mois.
+    assert (year["Courses"]["target"], year["Courses"]["projection"]) == ("2700.00", "1850.00")
+    assert year["Restauration"]["spent"] == "420.00"
+    t = s["totals"]                                          # budgété + hors budget = toutes les dépenses
+    assert (t["spent_budgeted"], t["spent_unbudgeted"]) == ("750.00", "2820.00")
+
+
+def test_insights_of_a_period_that_ends_in_the_future(env):
+    """« Année » en cours : les mois à venir ne cachent pas les abonnements et ne diluent pas les moyennes."""
+    client, conn, cat = env
+    for month in ("01", "02", "03", "04"):
+        conn.execute("INSERT INTO transactions(account_id, tx_key, op_date, label, label_norm, amount_cents, category_id)"
+                     " VALUES (1, ?, ?, 'CB CAFE', 'CB CAFE', -1000, ?)", (f"p{month}", f"2025-{month}-07", cat["Loisirs"]))
+    conn.commit()
+    for period in (APRIL, {"start": "2025-04-01", "end": "2025-06-30"}, {"start": "2025-01-01", "end": "2025-12-31"}):
+        i = get(client, "/insights", **period)
+        assert "LOYER FICTIF" in {s["name"] for s in i["subscriptions"]}, period
+        assert i["small_purchases"]["per_month"] == "10.00", period
+
+
 @pytest.mark.parametrize("body, message", [
     ({"from_month": "2025-13", "targets": []}, "AAAA-MM"),
     ({"from_month": "2025-01", "targets": [{"category_id": 0, "amount": "10"}]}, "budgétable"),

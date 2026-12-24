@@ -5,8 +5,9 @@ import { api, ApiError, setUnauthorizedHandler } from "./api.js";
 import { fillIcons, icon } from "./icons.js";
 import { comparePeriod, isPeriod, localToday, monthRange, periodKind, periodLabel, quarterRange, shiftPeriod,
   shortcutAnchor, yearRange } from "./period.js";
-import { hideAll, isKindVisible, KINDS, onPrivacyChange, setKindVisible, toggleHideAll } from "./privacy.js";
-import { el, formatDate, money, visuallyHidden } from "./ui.js";
+import { hideAll, isKindVisible, isMasked, KINDS, onPrivacyChange, setKindVisible, toggleHideAll } from "./privacy.js";
+import { hideTip } from "./svg.js";
+import { el, formatDate, maskEuros, money, visuallyHidden } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
 const RESERVED = new Set(["tab", "from", "to", "cmp", "acc"]);
@@ -101,7 +102,7 @@ function toast(lines, kind = "info", duration = 8000) {
 
 const SECTION_STATUS = {
   ok: (s) => `${s.tx_count} opération(s) importée(s)`,
-  error: (s) => `en erreur${s.message ? ` : ${s.message}` : s.gap ? ` (écart de ${money(s.gap, "balance")})` : ""}`,
+  error: (s) => `en erreur${s.message ? ` : ${maskEuros(s.message, "balance")}` : s.gap ? ` (écart de ${money(s.gap, "balance")})` : ""}`,
   conflict: () => "diffère d'un relevé déjà importé : à trancher dans l'onglet Relevés",
   superseded: () => "déjà importé, rien de nouveau",
 };
@@ -220,8 +221,11 @@ function wholeRange() {
   return { from: range.min, to: range.max > today ? range.max : today };
 }
 
+/** Autre période, comparaison ou autres comptes : même onglet et mêmes filtres, mais à la première page. */
 function updateRoute(changes) {
-  go({ ...readRoute(), ...changes });
+  const route = readRoute();
+  delete route.params.page;
+  go({ ...route, ...changes });
 }
 
 function accountsLabel(selected) {
@@ -400,8 +404,16 @@ function setupTheme() {
     input.checked = input.value === theme.get();
     input.addEventListener("change", () => theme.set(input.value));
   }
-  // Les graphiques lisent leurs couleurs au tracé : ils sont redessinés avec celles du nouveau thème.
-  window.addEventListener("themechange", () => renderCurrent());
+  // Les graphiques lisent leurs couleurs au tracé : ils sont redessinés avec celles du nouveau thème. Pas pendant une
+  // saisie : en thème « Auto », le téléphone qui passe en sombre l'effacerait.
+  window.addEventListener("themechange", () => { if (!isEditing($("tab-container"))) renderCurrent(); });
+}
+
+/** Un formulaire est ouvert, ou un champ de texte est rempli. */
+function isEditing(container) {
+  return container.querySelector("form") !== null
+    || [...container.querySelectorAll("input:not([type=checkbox], [type=radio], [type=file]), textarea")]
+      .some((field) => field.value !== "");
 }
 
 function renderPrivacy() {
@@ -411,12 +423,21 @@ function renderPrivacy() {
   toggle.replaceChildren(icon(all ? "eye-off" : "eye"));
   toggle.title = label;
   toggle.setAttribute("aria-label", label);
-  toggle.setAttribute("aria-pressed", String(all));
+  toggle.classList.toggle("on", all);           // pas d'aria-pressed : le libellé dit déjà ce que fera le bouton
   for (const box of $("privacy-list").querySelectorAll("input")) {
     box.checked = isKindVisible(box.value);
     box.disabled = all;           // tout est masqué : les cases reprennent effet au réaffichage
   }
   $("privacy-note").hidden = !all;
+}
+
+const maskedKinds = () => KINDS.map(([kind]) => kind).filter(isMasked);
+
+/** Cache tout de suite les montants déjà à l'écran : l'onglet n'est redessiné qu'à la réponse du serveur. */
+function hideShownAmounts() {
+  hideTip();
+  $("tab-container").classList.add("is-hiding");
+  for (const line of $("toasts").querySelectorAll("p")) line.textContent = maskEuros(line.textContent, ...maskedKinds());
 }
 
 function setupPrivacy() {
@@ -426,7 +447,11 @@ function setupPrivacy() {
                     on: { change: (event) => setKindVisible(kind, event.target.checked) } }),
       ` ${label}`)));
   $("privacy-toggle").addEventListener("click", toggleHideAll);
+  let masked = maskedKinds();
   onPrivacyChange(() => {
+    const now = maskedKinds();
+    if (now.some((kind) => !masked.includes(kind))) hideShownAmounts();
+    masked = now;
     renderPrivacy();
     renderCurrent();
   });
@@ -504,8 +529,13 @@ async function refresh() {
 
 /** Lien vers un onglet : vrai lien (ouvrable dans un nouvel onglet du navigateur), href tenu à jour par renderTabs. */
 function tabLink(tab, label) {
-  return el("a", { href: `#tab=${encodeURIComponent(tab.id)}`, dataset: { tab: tab.id },
-                   on: { click: () => { state.userNavigation = true; closePopover($("menu")); } } },
+  const follow = (event) => {
+    closePopover($("menu"));
+    // Onglet déjà affiché ou ouvert à part : pas de navigation ici, donc pas de focus à déplacer ensuite.
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.currentTarget.hash !== window.location.hash) state.userNavigation = true;
+  };
+  return el("a", { href: `#tab=${encodeURIComponent(tab.id)}`, dataset: { tab: tab.id }, on: { click: follow } },
     icon(tab.id), el("span", { className: "tab-label", text: label }));
 }
 
@@ -620,7 +650,7 @@ async function renderCurrent() {
   } finally {
     clearTimeout(timer);
     if (token === state.renderToken) {
-      container.classList.remove("is-loading");
+      container.classList.remove("is-loading", "is-hiding");
       container.removeAttribute("aria-busy");
     }
   }
@@ -638,6 +668,8 @@ function showLogin() {
   $("app").hidden = true;
   $("boot").hidden = true;
   $("tab-container").replaceChildren();
+  $("toasts").replaceChildren();      // ces deux-là vivent hors de #app et peuvent porter un montant
+  hideTip();
   $("login-error").textContent = "";
   $("login").hidden = false;
   $("password").value = "";
@@ -682,22 +714,54 @@ async function boot() {
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) return;      // écran de connexion déjà affiché
     $("boot-message").textContent = "Le serveur ne répond pas. Vérifiez qu'il est allumé et que votre VPN est actif. "
-      + `(${error.message})`;
+      + (error.status ? `(${error.message})` : "");
     $("boot-retry").hidden = false;
   }
 }
 
-fillIcons();
-$("boot-retry").addEventListener("click", boot);
-setUnauthorizedHandler(showLogin);
-setupLogin();
-setupBar();
-setupUpload();
-setupTheme();
-setupPrivacy();
-setupMenus();
-window.addEventListener("hashchange", () => renderCurrent());
-window.addEventListener("unhandledrejection", (event) => {
-  if (event.reason instanceof StaleRender) event.preventDefault();      // sans conséquence : page déjà remplacée
-});
-boot();
+const RELOADED_KEY = "extranalyzer.reloaded";
+
+/**
+ * Page d'accueil d'une ancienne version, gardée par le navigateur : ce script n'y trouve pas ses éléments et l'écran
+ * resterait vide. La page est redemandée au serveur puis rechargée, une seule fois ; ensuite, c'est à l'utilisateur.
+ */
+async function replaceOldPage() {
+  let first = false;
+  try {
+    first = sessionStorage.getItem(RELOADED_KEY) === null;
+    sessionStorage.setItem(RELOADED_KEY, "1");
+  } catch {
+    // stockage bloqué : rien n'empêcherait de recharger en boucle
+  }
+  await fetch("/", { cache: "reload" }).catch(() => {});
+  if (first) window.location.reload();
+  else {
+    document.body.replaceChildren(el("button", { type: "button", text: "Nouvelle version : recharger la page",
+                                                 on: { click: () => window.location.reload() } }));
+  }
+}
+
+function start() {
+  try {
+    sessionStorage.removeItem(RELOADED_KEY);
+  } catch {
+    // stockage bloqué
+  }
+  fillIcons();
+  $("boot-retry").addEventListener("click", boot);
+  setUnauthorizedHandler(showLogin);
+  setupLogin();
+  setupBar();
+  setupUpload();
+  setupTheme();
+  setupPrivacy();
+  setupMenus();
+  window.addEventListener("hashchange", () => renderCurrent());
+  window.addEventListener("unhandledrejection", (event) => {
+    if (event.reason instanceof StaleRender) event.preventDefault();      // sans conséquence : page déjà remplacée
+  });
+  boot();
+}
+
+if ($("boot")) start();
+else replaceOldPage();

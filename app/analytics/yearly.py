@@ -39,6 +39,8 @@ _ROOT = "COALESCE(c.parent_id, c.id)"
 # Libellés normalisés qui ne désignent pas un commerce : virements, prélèvements, retraits, chèques, frais.
 _NOT_A_SHOP = re.compile(r"^(VIR|VIREMENT|PRLV|PRELEVEMENT|RETRAIT|CHEQUE|CHQ|ECH|ECHEANCE|F COTIS|COTIS\w*|FRAIS|"
                          r"COMMISSIONS?|INTERETS?|AGIOS)\b")
+# Prélèvements : deux contrats chez un même créancier donnent deux débits par mois sous le même libellé.
+_DIRECT_DEBIT = re.compile(r"^(PRLV|PRELEVEMENT|ECH|ECHEANCE|F COTIS|COTIS\w*)\b")
 
 
 def year_before(d: date) -> date:
@@ -214,8 +216,8 @@ def _months(ops: list[Op], year: int, p: Period, gaps: list[str]) -> list[dict]:
 # --- Faits marquants ----------------------------------------------------------------------------------
 
 def _charges(conn, window: Period, spending: list[Op], account_ids) -> dict[str, dict[str, int]]:
-    """Dépenses récurrentes (`recurring`) réellement débitées une fois par mois : {libellé: {mois: centimes débités}},
-    les mois dans l'ordre."""
+    """Dépenses récurrentes (`recurring`) réellement débitées une fois par mois, ou prélevées (deux contrats ont parfois
+    le même libellé) : {libellé: {mois: centimes débités}}, les mois dans l'ordre."""
     debits: dict[str, int] = defaultdict(int)
     months: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for op in spending:
@@ -223,7 +225,8 @@ def _charges(conn, window: Period, spending: list[Op], account_ids) -> dict[str,
             debits[op.label] += 1
             months[op.label][op.day[:7]] += op.cents
     return {label: months[label] for label in (r["label_norm"] for r in recurring(conn, window, account_ids))
-            if 0 < debits[label] <= MAX_DEBITS_PER_MONTH * len(months[label])}
+            if 0 < debits[label] and (_DIRECT_DEBIT.match(label)
+                                      or debits[label] <= MAX_DEBITS_PER_MONTH * len(months[label]))}
 
 
 def _recurring_cost(charges: dict[str, dict[str, int]], spending: list[Op], p: Period) -> dict | None:

@@ -104,6 +104,7 @@ class Series:
     status: str = "active"      # active, late, ended
     due: int = 0                # échéance qui suit la dernière occurrence
     next: int | None = None     # prochaine échéance utile (None si terminé)
+    skip: int = 0               # échéances passées, sans doute prélevées, entre `due` et `next`
 
     @property
     def first(self) -> Occurrence:
@@ -141,11 +142,22 @@ def _advance(day: int, cadence: Cadence, steps: int = 1) -> int:
     return day + int(cadence.days) * steps
 
 
-def _due(occurrences: list[Occurrence], cadence: Cadence) -> int:
-    """Prochaine échéance : les trois derniers prélèvements projetés, date médiane. Un report de week-end ou un
-    mois court ne décale donc pas l'estimation."""
+def _month_days(d: date) -> int:
+    return calendar.monthrange(d.year, d.month)[1]
+
+
+def _due(occurrences: list[Occurrence], cadence: Cadence, skip: int = 0) -> int:
+    """Prochaine échéance, ou celle qui la suit de `skip` cadences : les trois derniers prélèvements projetés, date
+    médiane. Un report de week-end ou un mois court ne décale donc pas l'estimation."""
     last = occurrences[-1].day
-    projected = [_advance(o.day, cadence, round((last - o.day) / cadence.days) + 1) for o in occurrences[-3:]]
+    if cadence.months:
+        # Même jour chaque mois, ou le dernier des mois plus courts : un loyer du 31 prélevé le 30 avril l'est le 31 mai.
+        days = [date.fromordinal(o.day) for o in occurrences[-3:]]
+        usual = max(d.day for d in days)
+        if all(d.day == min(usual, _month_days(d)) for d in days):
+            month = _add_months(days[-1].replace(day=1), cadence.months * (1 + skip))
+            return month.replace(day=min(usual, _month_days(month))).toordinal()
+    projected = [_advance(o.day, cadence, round((last - o.day) / cadence.days) + 1 + skip) for o in occurrences[-3:]]
     return max(median_high(projected), last + 1)
 
 
@@ -309,6 +321,11 @@ def _evaluate(series: Series, covered: int, closed: bool, today: int) -> None:
         series.amount = int(median(o.cents for o in series.occurrences[-6:]))
     else:
         series.amount = series.levels[step - 1] if _is_one_off(series, step) else series.last.cents
+        # Deuxième ligne au même prix, ajoutée en route : `_occurrences` ne l'a pas comptée (l'habitude, sur tout
+        # l'historique, est d'une seule), mais trois échéances de suite en font la règle.
+        recent = series.occurrences[-3:]
+        if len(recent) == 3 and series.last.cents == series.last.op.cents:
+            series.amount *= min(o.count for o in recent)
     series.due = due = _due(series.occurrences, cadence)
     if covered - due > cadence.late or (closed and today - due > cadence.grace):
         series.status = "ended"
@@ -318,10 +335,10 @@ def _evaluate(series: Series, covered: int, closed: bool, today: int) -> None:
         series.status = "late"
     elif due < today and (covered < due or today - due > cadence.grace):
         # Échéance passée que les relevés importés ne couvrent pas encore : sans doute déjà prélevée.
-        steps = 1
-        while _advance(due, cadence, steps) < today:
-            steps += 1
-        series.next = _advance(due, cadence, steps)
+        series.skip = 1
+        while (following := _due(series.occurrences, cadence, series.skip)) < today:
+            series.skip += 1
+        series.next = following
 
 
 # --- Alertes ------------------------------------------------------------------------------------
@@ -551,8 +568,8 @@ def summary(conn: sqlite3.Connection, account_ids: list[int] | None, today: date
         for s in candidates:
             if s.status != "active":
                 continue
-            steps = 0
-            while (day := _advance(s.next, s.cadence, steps)) <= until:
+            steps = s.skip                 # depuis les vrais prélèvements : le 28/02 d'un loyer du 30 ne le décale pas
+            while (day := _due(s.occurrences, s.cadence, steps)) <= until:
                 items.append({"id": ids[id(s)], "name": _name(s.label), "date": _iso(day), "days": day - now,
                               "overdue": day < now, "amount": s.amount, "variable": s.variable,
                               "cadence": s.cadence.id, "kind": kinds[id(s)]})

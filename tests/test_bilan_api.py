@@ -276,6 +276,19 @@ def test_recurring_cost_follows_a_price_increase(env):
     assert r == {"count": 2, "active": 2, "paid": "3065.00", "per_month": "615.00", "yearly": "7380.00"}
 
 
+def test_two_contracts_with_the_same_creditor(env):
+    """Deux prélèvements par mois sous le même libellé sont deux contrats ; deux retraits restent des retraits."""
+    for i in range(17):
+        month = f"{2025 + i // 12}-{i % 12 + 1:02d}"
+        for day, cents in ((5, -4500), (12, -4000)):
+            env.tx(f"{month}-{day:02d}", cents, "Impôts & taxes", "PRLV SEPA ASSUREUR FICTIF")
+            env.tx(f"{month}-{day:02d}", -5000, "Loisirs", "RETRAIT DAB FICTIF")
+    f = env.get()["facts"]
+    assert (f["recurring"]["count"], f["recurring"]["per_month"]) == (2, "685.00")
+    env.drop("label LIKE '%TECHNO%'")
+    assert env.get()["facts"]["largest"]["name"] != "ASSUREUR FICTIF"
+
+
 def test_recurring_charge_stopped_during_the_year(env):
     for month in ("2025-11", "2025-12", "2026-01", "2026-02"):
         env.tx(f"{month}-08", -1000, "Loisirs", "PRLV SEPA STREAM FICTIF")

@@ -388,3 +388,45 @@ def test_pairing_does_not_depend_on_a_model_guess(conn):
     inn = add_tx(conn, 2, "2024-01-05", 5000, "TRANSFERT RECU")
     assert pair_internal_transfers(conn) == 1
     assert row(conn, inn)[0] == first
+
+
+# --- Livret alimenté par prélèvement ----------------------------------------------------------------------
+
+def _direct_debit(conn):
+    """Prélèvement de 150 € qui alimente le livret, apparié comme le faisait l'ancienne version."""
+    out = add_tx(conn, 1, "2024-01-05", -15000, "PRLV SEPA BANQUE ZED VERSEMENT")
+    inn = add_tx(conn, 2, "2024-01-06", 15000, "VERSEMENT RECU")
+    conn.execute("UPDATE transactions SET mirror_of = ?, classified_by = 'pair' WHERE id = ?", (out, inn))
+    return out, inn
+
+
+def test_direct_debit_classified_as_savings_by_a_rule_stays_paired(conn):
+    out, inn = _direct_debit(conn)
+    rule = create_rule(conn, "BANQUE ZED", "contains", 1)
+    assert row(conn, inn) == (out, 1) and row(conn, out) == (None, 1)
+    on_new_transactions(conn, [])
+    assert row(conn, inn) == (out, 1)
+    conn.execute("UPDATE transactions SET rule_id = NULL WHERE rule_id = ?", (rule,))
+    conn.execute("DELETE FROM rules WHERE id = ?", (rule,))
+    on_new_transactions(conn, [])                       # la règle disparaît : une seule passe suffit
+    first = [row(conn, i) for i in (out, inn)]
+    on_new_transactions(conn, [])
+    assert first == [row(conn, i) for i in (out, inn)] == [(None, None), (None, None)]
+
+
+def test_direct_debit_classified_as_savings_by_hand_is_paired_again(conn):
+    out, inn = _direct_debit(conn)
+    on_new_transactions(conn, [])
+    assert row(conn, inn)[0] is None                    # libellé de prélèvement, et rien ne dit que c'est de l'épargne
+    set_manual_category(conn, out, 1)
+    on_new_transactions(conn, [])
+    assert row(conn, inn) == (out, 1)
+
+
+def test_real_transfer_wins_over_a_direct_debit_classified_as_savings(conn):
+    debit = add_tx(conn, 1, "2024-01-06", -15000, "PRLV SEPA ASSURANCE VIE")
+    out = add_tx(conn, 1, "2024-01-05", -15000, "VIR LIVRET")
+    inn = add_tx(conn, 2, "2024-01-06", 15000, "VIR RECU")
+    set_manual_category(conn, debit, 1)
+    on_new_transactions(conn, [])
+    assert row(conn, inn)[0] == out

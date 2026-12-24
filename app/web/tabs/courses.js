@@ -3,7 +3,7 @@
 // Paramètres d'onglet : `family=<id>` (détail d'une famille, 0 = à ranger), `receipt=<id>` (fiche d'un ticket),
 // `receipts=<état>` (liste filtrée : to_link, broken, error, pending_parser).
 import { icon } from "../icons.js";
-import { amount, el, emptyNote, formatDate, isMailWarning, money, scopeParams, section, setFill,
+import { amount, el, emptyNote, formatDate, isMailWarning, maskEuros, money, scopeParams, section, setFill,
          signedMoney } from "../ui.js";
 
 export const id = "courses";
@@ -18,13 +18,15 @@ const LINKS = { auto: "relié auto", manual: "relié à la main", to_link: "à r
 const STATUSES = { error: "en erreur", pending_parser: "en attente de lecteur" };
 const WARN = new Set(["to_link", "broken", "error", "pending_parser"]);
 
+const RECEIPT_KINDS = ["expense", "balance"];      // un message de ticket cite son total ou un écart
+
 let aislesOpen = false;                 // volet « Rayons et familles » déplié, gardé d'un rangement au suivant
 let lastAisle = null;                   // rayon qui vient d'être rangé : le focus reprend sur le suivant
 
 function badge(receipt) {
   const key = receipt.link || receipt.status;
   const text = LINKS[receipt.link] || STATUSES[receipt.status] || receipt.status;
-  return el("span", { className: `tag${WARN.has(key) ? " warn" : ""}`, text, title: receipt.message || "" });
+  return el("span", { className: `tag${WARN.has(key) ? " warn" : ""}`, text, title: maskEuros(receipt.message, ...RECEIPT_KINDS) || "" });
 }
 
 function back(ctx, text) {
@@ -197,7 +199,7 @@ async function receiptView(container, ctx, receiptId) {
 
   const head = el("div", {}, el("strong", { text: receiptTitle(r) }), badge(r),
     el("p", { className: "muted", text: `${shortDate(r.purchased_at)}${r.total === null ? "" : ` · ${money(r.total, "expense")}`}` }),
-    r.message ? el("p", { className: "muted", text: r.message }) : null,
+    r.message ? el("p", { className: "muted", text: maskEuros(r.message, ...RECEIPT_KINDS) }) : null,
     el("a", { href: `/api/tabs/courses/receipts/${r.id}/pdf`, target: "_blank", rel: "noopener", text: "Ouvrir le PDF" }));
 
   let debit;
@@ -316,7 +318,7 @@ function uploadZone(ctx) {
       files.forEach((f) => form.append("files", f));
       const out = await ctx.api.post(`${BASE}/upload`, form);
       const rejected = out.some((r) => r.outcome === "rejected");
-      ctx.toast(out.map((r) => `${r.name} : ${OUTCOMES[r.outcome] || r.outcome}${r.message ? ` (${r.message})` : ""}`),
+      ctx.toast(out.map((r) => `${r.name} : ${OUTCOMES[r.outcome] || r.outcome}${r.message ? ` (${maskEuros(r.message, ...RECEIPT_KINDS)})` : ""}`),
         rejected ? "warning" : "success", rejected ? 0 : 8000);
       results.replaceChildren();
       if (out.some((r) => r.outcome === "stored" || r.outcome === "slip")) await ctx.refresh();

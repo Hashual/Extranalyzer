@@ -83,14 +83,21 @@ Filters = Annotated[tuple[str, list], Depends(_filters)]
 def list_transactions(conn: Conn, filters: Filters, sort: Sort = "date_desc",
                       page: Annotated[int, Query(ge=1, le=1_000_000)] = 1):
     where, params = filters
-    total, debits, credits = conn.execute(
-        "SELECT COUNT(*), COALESCE(SUM(MIN(t.amount_cents, 0)), 0), COALESCE(SUM(MAX(t.amount_cents, 0)), 0) "
+    # Les natures réunies dans chaque somme : l'interface la masque si l'une d'elles l'est.
+    total, debits, credits, debit_kinds, credit_kinds = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(MIN(t.amount_cents, 0)), 0), COALESCE(SUM(MAX(t.amount_cents, 0)), 0), "
+        "GROUP_CONCAT(DISTINCT CASE WHEN t.amount_cents < 0 THEN COALESCE(c.kind, 'expense') END), "
+        "GROUP_CONCAT(DISTINCT CASE WHEN t.amount_cents > 0 THEN COALESCE(c.kind, 'income') END) "
         f"{ROW_FROM} WHERE {where}", params).fetchone()
+    pages = max(1, -(-total // PAGE_SIZE))
+    page = min(page, pages)          # la liste a pu raccourcir depuis : autre période, opération reclassée
     rows = conn.execute(f"{ROW_SELECT} WHERE {where} ORDER BY {ORDER_BY[sort]} LIMIT ? OFFSET ?",
                         params + [PAGE_SIZE, (page - 1) * PAGE_SIZE]).fetchall()
     return to_jsonable({"items": [row_to_dict(r) for r in rows], "total": total, "page": page,
-                        "pages": max(1, -(-total // PAGE_SIZE)),
-                        "debits": from_cents(debits), "credits": from_cents(credits)})
+                        "pages": pages,
+                        "debits": from_cents(debits), "credits": from_cents(credits),
+                        "debit_kinds": sorted(debit_kinds.split(",")) if debit_kinds else [],
+                        "credit_kinds": sorted(credit_kinds.split(",")) if credit_kinds else []})
 
 
 def _csv_text(value: str | None) -> str:

@@ -324,7 +324,8 @@ and of the Bourse section read the accounts on demand.
   not readable by uid 10001; redo the `chown 10001:10001` and `chmod 400` above, then
   `docker compose up -d --force-recreate`.
 - The browser shows `nom d'hôte non autorisé` (host name not allowed): set `ALLOWED_HOSTS` as described in
-  "Deploying", then `docker compose up -d`; or open the application by its IP address.
+  "Deploying", then `docker compose up -d`; or open the application by its IP address. Your `docker-compose.yml`
+  must contain the `EXTRANALYZER_ALLOWED_HOSTS` line: if it does not, copy the new file to the Pi first.
 - `required variable BIND_ADDR is missing`: the `.env` file is missing or is not next to the compose file.
 - `lecture impossible de EXTRANALYZER_GMAIL_APP_PASSWORD_FILE` in `docker compose logs` (advanced receipt
   setup only): same cause as for the password; redo the `chown 10001:10001` and `chmod 400` on this file.
@@ -411,12 +412,13 @@ revoke these credentials with each service: changing the application's password 
   above). At the first startup and refresh, the application corrects existing data:
   - operations wrongly paired as internal transfers (a cash withdrawal or a card payment of the same amount
     as a deposit on a savings account) are separated. Some may reappear in "À classer", and the totals of past
-    months may change: the new ones are right.
+    months may change: the new ones are right. If you feed a savings account by direct debit ("PRLV"), these
+    debits are separated too: classify one of them in "Épargne" with a rule, and all are paired again. If a real
+    transfer to a savings account stays in "À classer", classify it in that account: the totals are then right.
   - wallet readings are reduced to one per past day; this cannot be undone.
 
   Copy the new `docker-compose.yml` to the Pi **only if** you open the application by a public name: it passes
-  `ALLOWED_HOSTS` (see "Deploying"). Then reload the page once on each device (close and reopen the installed
-  application): the old home page was served without a caching instruction; later updates will not need it.
+  `ALLOWED_HOSTS` (see "Deploying"). On each device, the page reloads itself once at the first opening.
 - **Update to the version with the Connexions tab** (all options): copy the new `docker-compose.yml` to
   the Pi (the published image does not contain it; with option B it comes with `git pull`). It no longer
   declares a Gmail secret: nothing to create. Receipt fetching is now enabled from the Connexions tab (see

@@ -38,6 +38,11 @@ export function signedMoney(value, kind) {
   return `${Number(value) > 0 ? "+" : ""}${EUR.format(Number(value))}`;
 }
 
+/** Texte du serveur (« écart de 12,34 € ») : ses montants sont masqués si l'un des types `kinds` l'est. */
+export function maskEuros(text, ...kinds) {
+  return text && kinds.some(isMasked) ? text.replace(/-?\d[\d\s]*(?:[.,]\d+)?\s?€/g, `${MASK} €`) : text;
+}
+
 export function percent(ratio) {
   return PCT.format(ratio);
 }

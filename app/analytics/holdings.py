@@ -141,6 +141,7 @@ class _Snapshots:
                             "ORDER BY taken_at, id", (wallet_id,)).fetchall()
         self._taken = [r[0] for r in rows]
         self._rows = rows
+        self._visible: dict[int, int] = {}
 
     def at(self, day: date) -> tuple[int, int, int] | None:
         """(valeur, id du relevé, positions sans prix), ou None sans relevé."""
@@ -164,6 +165,16 @@ class _Snapshots:
             return found
         visible = [cents for kind, mint, cents in rows if not (kind == "token" and mint in hidden)]
         return sum(c for c in visible if c is not None), found[1], sum(1 for c in visible if c is None)
+
+    def visible_value(self, conn: sqlite3.Connection, day: date, hidden: frozenset[str]) -> int | None:
+        """Valeur au jour hors jetons masqués ; un même relevé sert plusieurs jours, il n'est relu qu'une fois."""
+        found = self.at(day)
+        if found is None or not hidden:
+            return None if found is None else found[0]
+        if found[1] not in self._visible:
+            self._visible[found[1]] = self.visible_at(conn, day, hidden)[0]
+        return self._visible[found[1]]
+
 
 def savings_balance(conn: sqlite3.Connection, account_id: int, day: date) -> int | None:
     return _Ledger(conn, account_id).value(day)
@@ -223,11 +234,13 @@ def series(conn: sqlite3.Connection, start: date, end: date) -> list[dict]:
     lines = {}                  # clé du point → (relevés de ses portefeuilles, début de son suivi)
     for key, market in (("crypto", False), ("market", True)):
         lines[key] = ([_Snapshots(conn, i) for i in _wallet_ids(conn, market)], _tracked_since(conn, market))
+    hidden = {"crypto": hidden_mints(conn), "market": frozenset()}
     points = []
     for day in _sample_days(start, end):
         point = {"date": day, "savings": _sum_known([ledger.value(day) for ledger in ledgers])}
         for key, (snapshots, since) in lines.items():
-            point[key] = None if since is None or day < since else _sum_known([s.value(day) for s in snapshots])
+            point[key] = None if since is None or day < since else _sum_known(
+                [s.visible_value(conn, day, hidden[key]) for s in snapshots])
         points.append(point)
     return points
 

@@ -221,7 +221,15 @@ function placeCard(p, ctx) {
   const wallet = isWallet(p);
   const canDetail = wallet && hasTab(ctx, "banque");
   const open = wallet && openWallet === p.id;
-  const toggleDetail = () => { openWallet = open ? null : p.id; revealDetail = !open; ctx.refresh(); };
+  const toggleDetail = () => {
+    openWallet = open ? null : p.id;
+    revealDetail = !open;
+    ctx.refresh().catch((e) => {
+      openWallet = open ? p.id : null;
+      revealDetail = false;
+      if (e.status !== 401) ctx.toast(`Détail indisponible : ${e.message}`, "error");
+    });
+  };
   const target = wallet ? (canDetail ? toggleDetail : null)
     : p.category_id !== null && hasTab(ctx, "categories") ? () => ctx.navigate("categories", { id: p.category_id })
       : null;

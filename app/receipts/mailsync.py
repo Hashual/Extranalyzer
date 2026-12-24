@@ -40,6 +40,15 @@ MAX_MESSAGE_BYTES = 15 * 1024 * 1024
 # Un mail de caisse porte un ou deux PDF. Un PDF hostile peut coûter une minute de lecture, et un seul mail en contenir
 # des milliers : au-delà, les suivants sont ignorés et signalés.
 MAX_PDFS = 50
+# Le module email crée un objet par ligne et par partie, et son analyse d'un en-tête ralentit plus que
+# proportionnellement à sa longueur : un mail sous la taille permise pouvait encore épuiser la mémoire du conteneur ou
+# occuper la relève pendant des heures, puis recommencer à chaque démarrage. 15 Mo de base64 font 260 000 lignes.
+MAX_LINES = 300_000
+MAX_PARTS = 1000
+MAX_HEADER = 2048
+MAX_HEADERS = 64 * 1024                   # total du message
+# Seuls en-têtes interprétés ici : les autres (signatures DKIM, relais) peuvent être longs, ils restent du texte.
+PARSED_HEADERS = {"content-type", "content-disposition", "content-transfer-encoding", "message-id", "mime-version"}
 TOO_BIG = "message trop volumineux ignoré"
 TOO_MANY = f"message de plus de {MAX_PDFS} PDF : les suivants sont ignorés"
 UNREADABLE = "message illisible ignoré"
@@ -108,9 +117,35 @@ def _fetch_raw(imap, uid: int) -> bytes:
     raise MailboxError("lecture du message refusée")
 
 
+def _bounded_parser() -> email.feedparser.BytesFeedParser:
+    """Analyseur d'un seul message ; ValueError au-delà des bornes de parties et d'en-têtes."""
+    parts = headers = 0
+
+    def part(policy) -> email.message.EmailMessage:
+        nonlocal parts
+        parts += 1
+        if parts > MAX_PARTS:
+            raise ValueError("trop de parties")
+        return email.message.EmailMessage(policy)
+
+    class Policy(email.policy.EmailPolicy):
+        def header_source_parse(self, sourcelines):
+            nonlocal headers
+            if sourcelines[0].partition(":")[0].strip().lower() in PARSED_HEADERS:
+                size = sum(map(len, sourcelines))
+                headers += size
+                if size > MAX_HEADER or headers > MAX_HEADERS:
+                    raise ValueError("en-têtes trop longs")
+            return super().header_source_parse(sourcelines)
+
+    return email.feedparser.BytesFeedParser(part, policy=Policy())
+
+
 def _parse_message(raw: bytes) -> tuple[str | None, list[tuple[str, bytes]]]:
     """(Message-ID, PDF joints). Donné par morceaux : `message_from_bytes` demanderait deux fois plus de mémoire."""
-    parser = email.feedparser.BytesFeedParser(policy=email.policy.default)
+    if raw.count(b"\n") + raw.count(b"\r") - raw.count(b"\r\n") > MAX_LINES:
+        raise ValueError("trop de lignes")
+    parser = _bounded_parser()
     for start in range(0, len(raw), 65536):
         parser.feed(raw[start:start + 65536])
     msg = parser.close()

@@ -468,7 +468,8 @@ def test_transactions_pagination(env):
     p2 = get(client, "/transactions/list", **JAN, page=2)
     assert p1["total"] == 61 and p1["pages"] == 2 and len(p1["items"]) == 50
     assert len(p2["items"]) == 11 and p2["page"] == 2
-    assert get(client, "/transactions/list", **JAN, page=5)["items"] == []
+    beyond = get(client, "/transactions/list", **JAN, page=5)         # liste raccourcie depuis : dernière page
+    assert (beyond["page"], beyond["items"]) == (2, p2["items"])
 
 
 def test_manual_reclassification_updates_summary_and_creates_override(env):
@@ -1184,6 +1185,19 @@ def test_transactions_totals_cover_the_whole_filtered_list(env):
     assert (transport["total"], transport["debits"], transport["credits"]) == (3, "-110.00", "0.00")
     empty = get(client, "/transactions/list", **JAN, q="introuvable")
     assert (empty["total"], empty["debits"], empty["credits"]) == (0, "0.00", "0.00")
+
+
+def test_transactions_totals_name_the_kinds_they_mix(env):
+    """L'interface masque une somme dès que l'une de ses natures l'est : l'épargne n'y passe pas pour une dépense."""
+    client, _, cat, _ = env
+
+    def kinds(**params):
+        page = get(client, "/transactions/list", **JAN, **params)
+        return page["debit_kinds"], page["credit_kinds"]
+    assert kinds() == (["expense", "savings"], ["income", "savings"])
+    assert kinds(category=cat["Épargne/Livret Bleu"]) == (["savings"], ["savings"])
+    assert kinds(category="none") == (["expense"], ["income"])         # à classer : selon le signe, comme les lignes
+    assert kinds(q="introuvable") == ([], [])
 
 
 def test_transactions_search_by_amount_and_without_accents(env):

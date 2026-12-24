@@ -101,7 +101,7 @@
           <button id="bank-alert" type="button" class="pill alert" hidden></button>
           <button id="unclassified" type="button" class="pill alert" hidden></button>
           <div class="privacy" role="group" aria-label="Masquage des montants">
-            <button id="privacy-toggle" type="button" class="icon-button privacy-toggle" aria-pressed="false"></button>
+            <button id="privacy-toggle" type="button" class="icon-button privacy-toggle"></button>
             <button type="button" class="icon-button privacy-menu-button wide-only" popovertarget="privacy-menu"
                     aria-label="Choisir les montants affichés"><span data-icon="down"></span></button>
           </div>
@@ -149,8 +149,13 @@
     </search>
 
     <div id="privacy-menu" class="menu-panel sheet privacy-menu" popover>
-      <fieldset class="menu-fields">
-        <legend class="field-label">Montants affichés</legend>
+      <div class="sheet-head sheet-only">
+        <h2>Montants affichés</h2>
+        <button type="button" class="icon-button" popovertarget="privacy-menu" popovertargetaction="hide"
+                aria-label="Fermer"><span data-icon="close"></span></button>
+      </div>
+      <fieldset class="menu-fields" aria-label="Montants affichés">
+        <legend class="field-label wide-only">Montants affichés</legend>
         <div id="privacy-list" class="menu-list"></div>
         <p id="privacy-note" class="muted privacy-note" hidden>Tous les montants sont masqués.</p>
       </fieldset>
