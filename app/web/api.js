@@ -31,6 +31,7 @@ async function handle(response, path) {
   try {
     const body = await response.json();
     if (typeof body.detail === "string") message = body.detail;
+    else if (Array.isArray(body.detail)) message = "valeur refusée par le serveur";      // validation de FastAPI
   } catch {
     // corps non JSON : on garde le statut HTTP
   }
@@ -38,10 +39,18 @@ async function handle(response, path) {
   throw new ApiError(response.status, message);
 }
 
+/** Panne de réseau : le message du navigateur est en anglais et change d'un appareil à l'autre. */
+async function request(url, options) {
+  try {
+    return await fetch(url, { ...options, credentials: "same-origin" });
+  } catch {
+    throw new ApiError(0, "le serveur ne répond pas (réseau ou VPN)");
+  }
+}
+
 export const api = {
   async get(path, params) {
-    const response = await fetch(buildUrl(path, params), { credentials: "same-origin" });
-    return handle(response, path);
+    return handle(await request(buildUrl(path, params)), path);
   },
 
   /** `path` peut porter une chaîne de requête (ex. "/x?start=…"). */
@@ -69,6 +78,5 @@ async function send(method, path, body) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body ?? {});
   }
-  const response = await fetch(buildUrl(path), { method, headers, body: payload, credentials: "same-origin" });
-  return handle(response, path);
+  return handle(await request(buildUrl(path), { method, headers, body: payload }), path);
 }

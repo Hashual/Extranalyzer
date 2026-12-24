@@ -2,87 +2,171 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- viewport-fit=cover : le contenu passe sous l'encoche et la barre d'accueil, les marges sûres sont gérées en CSS. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="apple-mobile-web-app-title" content="Extranalyzer">
+  <meta name="mobile-web-app-capable" content="yes">
   <title>Extranalyzer</title>
+  <!-- Bloquant et avant la feuille de style : le thème est posé avant le premier affichage. -->
+  <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
+  <link rel="manifest" href="/static/manifest.json">
   <!-- Modules chargés par app.js : téléchargés en parallèle plutôt qu'en cascade. -->
   <link rel="modulepreload" href="/static/api.js">
   <link rel="modulepreload" href="/static/privacy.js">
   <link rel="modulepreload" href="/static/ui.js">
+  <link rel="modulepreload" href="/static/period.js">
+  <link rel="modulepreload" href="/static/svg.js">
+  <link rel="modulepreload" href="/static/icons.js">
   <script src="/static/vendor/chart.umd.min.js" defer></script>
   <script type="module" src="/static/app.js"></script>
 </head>
 <body>
+  <!-- Affiché avec un léger retard (style.css) : invisible quand le serveur répond vite. -->
+  <div id="boot" class="login boot">
+    <div class="login-card">
+      <span class="logo" data-icon="logo"></span>
+      <p id="boot-message" role="status">Connexion au serveur…</p>
+      <button id="boot-retry" type="button" class="primary" hidden>Réessayer</button>
+    </div>
+  </div>
+
   <div id="login" class="login" hidden>
     <form id="login-form" class="login-card" aria-labelledby="login-title">
+      <span class="logo" data-icon="logo"></span>
       <h1 id="login-title">Extranalyzer</h1>
       <label for="password">Mot de passe</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required
              aria-describedby="login-error">
-      <button type="submit">Se connecter</button>
+      <button type="submit" class="primary">Se connecter</button>
       <p id="login-error" class="error" role="alert"></p>
     </form>
   </div>
 
-  <div id="app" hidden>
-    <a class="skip-link" href="#tab-container">Aller au contenu</a>
-    <header class="bar">
-      <div class="bar-row">
-        <h1 class="brand">Extranalyzer</h1>
-        <button id="unclassified" type="button" class="pill" disabled>À classer (0)</button>
-        <button id="bank-alert" type="button" class="pill alert" hidden></button>
-        <button id="bar-toggle" type="button" class="bar-toggle" aria-expanded="false" aria-controls="bar-extra">Période</button>
-        <label class="button upload">
-          Déposer un relevé
-          <input id="upload-input" type="file" accept="application/pdf,.pdf" multiple class="visually-hidden">
-        </label>
-        <div class="privacy" role="group" aria-label="Masquage des montants">
-          <button id="privacy-toggle" type="button" class="privacy-toggle" aria-pressed="false">Masquer les montants</button>
-          <button id="privacy-menu-button" type="button" class="menu-button privacy-menu-button"
-                  popovertarget="privacy-menu" aria-label="Choisir les montants affichés"><span aria-hidden="true">▾</span></button>
-          <div id="privacy-menu" class="menu-panel privacy-menu" popover>
-            <fieldset class="menu-fields">
-              <legend>Montants affichés</legend>
-              <div id="privacy-list" class="menu-list"></div>
-              <p id="privacy-note" class="muted privacy-note" hidden>Tous les montants sont masqués.</p>
-            </fieldset>
-          </div>
-        </div>
-        <button id="logout" type="button" class="link">Déconnexion</button>
+  <div id="app" class="shell" hidden>
+    <a class="skip-link" href="#content">Aller au contenu</a>
+
+    <!-- Colonne de gauche sur grand écran ; feuille ouverte par « Plus » sur téléphone (style.css). -->
+    <aside id="menu" class="side" popover>
+      <div class="side-head">
+        <span class="logo" data-icon="logo"></span>
+        <span class="brand">Extranalyzer</span>
+        <button type="button" class="icon-button sheet-only" popovertarget="menu" popovertargetaction="hide"
+                aria-label="Fermer le menu"><span data-icon="close"></span></button>
       </div>
-      <search id="bar-extra" class="bar-row period" aria-label="Période et comptes">
-        <label for="period-from">Du</label>
-        <input id="period-from" name="from" type="date">
-        <label for="period-to">au</label>
-        <input id="period-to" name="to" type="date">
-        <div class="shortcuts" role="group" aria-label="Raccourcis de période">
+      <label class="button upload">
+        <span data-icon="upload"></span>
+        Déposer un relevé
+        <input id="upload-input" type="file" accept="application/pdf,.pdf" multiple class="visually-hidden">
+      </label>
+      <nav id="tabs" class="side-nav" aria-label="Onglets"></nav>
+      <div class="side-foot">
+        <button type="button" class="side-action sheet-only" popovertarget="privacy-menu">
+          <span data-icon="eye"></span>Choisir les montants affichés
+        </button>
+        <fieldset id="theme" class="segmented" aria-label="Thème">
+          <label><input type="radio" name="theme" value="auto" class="visually-hidden">Auto</label>
+          <label><input type="radio" name="theme" value="light" class="visually-hidden">Clair</label>
+          <label><input type="radio" name="theme" value="dark" class="visually-hidden">Sombre</label>
+        </fieldset>
+        <button id="logout" type="button" class="side-action"><span data-icon="logout"></span>Déconnexion</button>
+      </div>
+    </aside>
+
+    <div class="page">
+      <header class="bar">
+        <span class="brand bar-brand">Extranalyzer</span>
+        <div class="stepper period-only" role="group" aria-label="Période">
+          <button id="period-prev" type="button" class="icon-button" aria-label="Période précédente"><span data-icon="previous"></span></button>
+          <button id="period-button" type="button" class="period-button" popovertarget="period-panel">
+            <span class="period-text"><span id="period-label"></span><span id="period-extra" class="period-extra"></span></span>
+            <span data-icon="down"></span>
+          </button>
+          <button id="period-next" type="button" class="icon-button" aria-label="Période suivante"><span data-icon="next"></span></button>
+        </div>
+        <button id="accounts-button" type="button" class="own-period-only button-icon" popovertarget="period-panel">
+          <span id="accounts-label"></span><span data-icon="down"></span>
+        </button>
+        <div class="segmented wide-only period-only" role="group" aria-label="Raccourcis de période">
           <button type="button" data-shortcut="month">Mois</button>
           <button type="button" data-shortcut="quarter">Trimestre</button>
           <button type="button" data-shortcut="year">Année</button>
           <button type="button" data-shortcut="all">Tout</button>
         </div>
-        <label for="compare">Comparer à</label>
-        <select id="compare" name="cmp">
-          <option value="none">aucune</option>
-          <option value="previous">période précédente</option>
-          <option value="yoy">même période N−1</option>
-        </select>
-        <div class="accounts">
-          <button id="accounts-button" type="button" class="menu-button" popovertarget="accounts-menu">Comptes courants</button>
-          <div id="accounts-menu" class="menu-panel" popover>
-            <fieldset class="menu-fields">
-              <legend>Comptes affichés</legend>
-              <div id="accounts-list" class="menu-list"></div>
-            </fieldset>
+        <div class="bar-end">
+          <button id="bank-alert" type="button" class="pill alert" hidden></button>
+          <button id="unclassified" type="button" class="pill alert" hidden></button>
+          <div class="privacy" role="group" aria-label="Masquage des montants">
+            <button id="privacy-toggle" type="button" class="icon-button privacy-toggle"></button>
+            <button type="button" class="icon-button privacy-menu-button wide-only" popovertarget="privacy-menu"
+                    aria-label="Choisir les montants affichés"><span data-icon="down"></span></button>
           </div>
         </div>
-      </search>
-      <nav class="tabs" aria-label="Onglets">
-        <ul id="tabs"></ul>
-      </nav>
-    </header>
-    <main id="tab-container" class="content" tabindex="-1"></main>
+      </header>
+
+      <main id="content" class="content" tabindex="-1">
+        <div class="page-head">
+          <h1 id="page-title"></h1>
+          <p id="page-scope" class="muted period-only"></p>
+        </div>
+        <div id="tab-container"></div>
+      </main>
+    </div>
+
+    <search id="period-panel" class="menu-panel sheet" popover aria-label="Période, comparaison et comptes">
+      <div class="sheet-head sheet-only">
+        <h2><span class="period-only">Période et comptes</span><span class="own-period-only">Comptes</span></h2>
+        <button type="button" class="icon-button" popovertarget="period-panel" popovertargetaction="hide"
+                aria-label="Fermer"><span data-icon="close"></span></button>
+      </div>
+      <div class="segmented period-only" role="group" aria-label="Raccourcis de période">
+        <button type="button" data-shortcut="month">Mois</button>
+        <button type="button" data-shortcut="quarter">Trim.</button>
+        <button type="button" data-shortcut="year">Année</button>
+        <button type="button" data-shortcut="all">Tout</button>
+      </div>
+      <div class="period-dates period-only">
+        <label for="period-from">Du</label>
+        <input id="period-from" name="from" type="date" min="1970-01-01" max="2199-12-31">
+        <label for="period-to">Au</label>
+        <input id="period-to" name="to" type="date" min="1970-01-01" max="2199-12-31">
+      </div>
+      <label for="compare" class="field-label period-only">Comparer à</label>
+      <select id="compare" name="cmp" class="period-only">
+        <option value="none">Aucune comparaison</option>
+        <option value="previous">Période précédente</option>
+        <option value="yoy">Même période un an plus tôt</option>
+      </select>
+      <fieldset class="menu-fields">
+        <legend class="field-label">Comptes affichés</legend>
+        <div id="accounts-list" class="menu-list"></div>
+        <p id="accounts-note" class="muted privacy-note" role="status"></p>
+      </fieldset>
+    </search>
+
+    <div id="privacy-menu" class="menu-panel sheet privacy-menu" popover>
+      <div class="sheet-head sheet-only">
+        <h2>Montants affichés</h2>
+        <button type="button" class="icon-button" popovertarget="privacy-menu" popovertargetaction="hide"
+                aria-label="Fermer"><span data-icon="close"></span></button>
+      </div>
+      <fieldset class="menu-fields" aria-label="Montants affichés">
+        <legend class="field-label wide-only">Montants affichés</legend>
+        <div id="privacy-list" class="menu-list"></div>
+        <p id="privacy-note" class="muted privacy-note" hidden>Tous les montants sont masqués.</p>
+      </fieldset>
+    </div>
+
+    <nav class="bottom-nav" aria-label="Navigation principale">
+      <ul id="bottom-tabs">
+        <li><button id="more" type="button" popovertarget="menu"><span data-icon="menu"></span><span class="tab-label">Plus</span></button></li>
+      </ul>
+    </nav>
+    <div id="drop-zone" class="drop-zone" hidden><p>Déposez vos relevés PDF ici</p></div>
   </div>
 
   <div id="toasts" class="toasts" aria-live="polite"></div>

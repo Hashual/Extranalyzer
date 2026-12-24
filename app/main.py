@@ -4,6 +4,7 @@ relevés.
 Lancement : `uvicorn --factory app.main:get_app` (rien n'est construit à l'import du module).
 """
 import imaplib
+import ipaddress
 import logging
 import re
 import sqlite3
@@ -27,7 +28,7 @@ from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, RateLimiter, Sessions, loa
     verify_password
 from app.classify.pipeline import on_new_transactions, reclassify
 from app.classify.seed import is_fresh_install, load_seed
-from app.config import Settings, load_settings
+from app.config import Settings, load_settings, parse_hostname
 from app.deps import get_conn
 from app.importer.creditmutuel import CreditMutuelParser
 from app.importer.service import ImportReport, delete_document, import_pdf, reanalyse_all, resolve_conflict
@@ -37,7 +38,7 @@ from app.receipts.aisles import load_aisle_seed
 from app.receipts.mailruntime import MailRuntime
 from app.receipts.mailsync import MailSyncThread
 from app.receipts.matching import match_receipts
-from app.receipts.service import reread
+from app.receipts.pending import PendingReader
 from app.sources.enablebanking.client import Transport, urllib_transport
 from app.sources.enablebanking.link import bank_status
 from app.sources.enablebanking.runtime import BankRuntime
@@ -59,9 +60,17 @@ CSRF_HEADER = "x-extranalyzer"
 MULTIPART_OVERHEAD = 64 * 1024     # marge d'en-têtes multipart tolérée au-delà de la taille maximale
 MAX_LOGIN_BYTES = 4096            # corps de /api/login, lu avant toute authentification
 MAX_PASSWORD_LEN = 1024
-UPLOAD_PATHS = frozenset({"/api/upload", "/api/tabs/courses/upload"})     # dépôts soumis à la garde de taille
+MAX_JSON_BYTES = 1024 * 1024      # corps de toutes les autres routes : gardé entier en mémoire avant validation
+LOGIN_WAIT_S = 2                  # attente du calcul de mot de passe en cours avant de répondre « occupé »
+UPLOAD_PATHS = frozenset({"/api/upload", "/api/tabs/courses/upload"})     # dépôts : limite de taille des fichiers
+# Suffixes qu'Internet ne peut pas attribuer : le nom vient du réseau local.
+LOCAL_SUFFIXES = (".localhost", ".local", ".lan", ".home", ".internal", ".home.arpa")
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+    # form-action : les formulaires partent tous par fetch ; si le JavaScript ne se charge pas, le navigateur
+    # mettrait sinon le mot de passe dans l'adresse.
+    "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
+                               "form-action 'none'",
+    "Cross-Origin-Resource-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
@@ -86,6 +95,24 @@ def _safe_filename(name: str | None) -> str:
     return base[:255] or "releve.pdf"
 
 
+def _host_allowed(header: str | None, allowed: frozenset[str]) -> bool:
+    """Faux pour un nom public inconnu. Une page hostile dont le nom de domaine se met à pointer vers l'appli (« DNS
+    rebinding ») est de la même origine pour le navigateur : elle pourrait essayer des mots de passe. Il lui faut un
+    nom public : adresses IP et noms du réseau local restent acceptés sans réglage."""
+    if not header:                    # jamais le cas d'un navigateur
+        return True
+    host = parse_hostname(header)
+    if host is None:
+        return False
+    if "." not in host or host.endswith(LOCAL_SUFFIXES) or host in allowed:
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def _content_length(request: Request) -> int | None:
     try:
         return int(request.headers["content-length"])
@@ -102,8 +129,8 @@ def _init_storage(settings: Settings) -> None:
     renommées (mémorisées dans `seed_dismissed`) ; ses règles ne sont installées que sur une installation neuve
     (une règle supprimée ou modifiée par l'utilisateur ne revient pas).
 
-    Tickets de caisse : seed des rayons (sans défaire les choix de l'utilisateur), relecture des tickets
-    en attente d'un lecteur (une enseigne nouvellement prise en charge), puis rapprochement.
+    Tickets de caisse : seed des rayons (sans défaire les choix de l'utilisateur), puis rapprochement. Aucun PDF
+    n'est lu ici : un ticket hostile empêcherait l'application de démarrer (voir PendingReader, dans `lifespan`).
     """
     (settings.data_dir / "pdfs").mkdir(parents=True, exist_ok=True)
     (settings.data_dir / "receipts").mkdir(parents=True, exist_ok=True)
@@ -114,7 +141,6 @@ def _init_storage(settings: Settings) -> None:
         reclassify(conn)
         with resources.as_file(resources.files("app.receipts").joinpath("aisles.seed.toml")) as seed:
             load_aisle_seed(conn, seed)
-        reread(conn, settings.data_dir / "receipts", PARSERS_RECEIPTS, only_pending=True)
         match_receipts(conn)
         conn.commit()
     finally:
@@ -178,6 +204,8 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
     sessions = Sessions(load_or_create_secret(settings.data_dir / "secret.key"),
                         revoked_file=settings.data_dir / "sessions_revoked.json", tag=settings.session_tag)
     limiter = RateLimiter(limit=5, window=60)
+    # Un seul calcul scrypt à la fois (16 Mo chacun) : la limite d'essais est par adresse, pas au total.
+    login_slot = threading.BoundedSemaphore(1)
     write_lock = threading.Lock()      # une seule écriture lourde (import, conflit, ré-analyse) à la fois
     max_bytes = settings.max_upload_mb * 1024 * 1024
 
@@ -215,16 +243,24 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        # Gardée ouverte : sans aucune connexion, SQLite efface ses fichiers -wal et -shm, que la requête suivante recrée.
+        # Disque plein, elle échouerait même pour lire. La lecture est ce qui les fait ouvrir.
+        keeper = connect(db_path, check_same_thread=False)
+        keeper.execute("SELECT 1 FROM categories LIMIT 1").fetchone()
         schedulers = [s for s in (scheduler, solana_scheduler, kraken_scheduler, traderepublic_scheduler)
                       if s is not None]
         for task in schedulers:
             task.start()
+        pending = PendingReader(lambda fn: write(transactional(fn)), receipts_dir, PARSERS_RECEIPTS)
+        pending.start()
         try:
             yield
         finally:
             for task in schedulers:
                 task.stop()
+            pending.stop(timeout=5)
             mail.stop()
+            keeper.close()
 
     app = FastAPI(title="Extranalyzer", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.db_path = db_path
@@ -235,6 +271,18 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
         # clé API, secret) dans la réponse.
         detail = [{k: v for k, v in err.items() if k in ("type", "loc", "msg")} for err in exc.errors()]
         return JSONResponse({"detail": detail}, status_code=422)
+
+    @app.exception_handler(OverflowError)
+    async def out_of_range(request: Request, exc: OverflowError) -> JSONResponse:
+        """Identifiant trop grand pour SQLite, dans n'importe quelle route. Tout autre dépassement est un défaut de
+        calcul : il reste une erreur interne."""
+        if "SQLite" not in str(exc):
+            raise exc
+        route = request.scope.get("endpoint")        # la fonction, et non l'adresse, qui contient la valeur
+        log.warning("valeur hors limites refusée (%s.%s)", getattr(route, "__module__", "?"),
+                    getattr(route, "__name__", "?"))
+        return JSONResponse({"detail": "valeur hors limites"}, status_code=422)
+
     app.state.receipts_dir = receipts_dir
     app.state.write = write
     app.state.max_upload_bytes = max_bytes
@@ -254,39 +302,50 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
     app.state.kraken = kraken
     app.state.traderepublic = traderepublic
 
-    def api_guard(request: Request) -> JSONResponse | None:
-        """Refus éventuel d'une requête /api avant routage (CSRF, session, taille du dépôt)."""
-        path = request.url.path
-        if request.method not in SAFE_METHODS and request.headers.get(CSRF_HEADER) != "1":
-            return JSONResponse({"detail": "en-tête X-Extranalyzer manquant"}, status_code=403)
-        if path == "/api/login" and request.method == "POST":
-            length = _content_length(request)       # seul corps lu sans session : borné avant analyse
-            if length is None:
-                return JSONResponse({"detail": "en-tête Content-Length requis"}, status_code=411)
-            if length > MAX_LOGIN_BYTES:
-                return JSONResponse({"detail": "requête trop volumineuse"}, status_code=413)
-        elif not sessions.valid(request.cookies.get(SESSION_COOKIE)):
-            return JSONResponse({"detail": "authentification requise"}, status_code=401)
-        if path in UPLOAD_PATHS and request.method == "POST":
-            length = _content_length(request)
-            if length is None:
-                return JSONResponse({"detail": "en-tête Content-Length requis"}, status_code=411)
-            if length > max_bytes + MULTIPART_OVERHEAD:
-                return JSONResponse({"detail": f"fichier trop volumineux (maximum {settings.max_upload_mb} Mo)"},
-                                    status_code=413)
+    def size_guard(request: Request, path: str) -> JSONResponse | None:
+        """Borne le corps avant sa lecture : FastAPI le garde entier en mémoire."""
+        login, upload = path == "/api/login", path in UPLOAD_PATHS
+        length = _content_length(request)
+        # « Transfer-Encoding: chunked » l'emporte sur la taille annoncée, qui ne borne alors plus rien ; l'interface
+        # annonce toujours la taille. Ailleurs qu'à la connexion et aux dépôts, pas de taille : pas de corps.
+        if "transfer-encoding" in request.headers or (length is None and (login or upload)):
+            return JSONResponse({"detail": "en-tête Content-Length requis"}, status_code=411)
+        limit = MAX_LOGIN_BYTES if login else max_bytes + MULTIPART_OVERHEAD if upload else MAX_JSON_BYTES
+        if length is not None and length > limit:
+            detail = (f"fichier trop volumineux (maximum {settings.max_upload_mb} Mo)" if upload
+                      else "requête trop volumineuse")
+            return JSONResponse({"detail": detail}, status_code=413)
         return None
+
+    def api_guard(request: Request, path: str) -> JSONResponse | None:
+        """Refus éventuel d'une requête /api avant routage (CSRF, session, taille du corps)."""
+        writes = request.method not in SAFE_METHODS
+        if writes and request.headers.get(CSRF_HEADER) != "1":
+            return JSONResponse({"detail": "en-tête X-Extranalyzer manquant"}, status_code=403)
+        if not (path == "/api/login" and request.method == "POST") \
+                and not sessions.valid(request.cookies.get(SESSION_COOKIE)):
+            return JSONResponse({"detail": "authentification requise"}, status_code=401)
+        return size_guard(request, path) if writes else None
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        is_api = request.url.path == "/api" or request.url.path.startswith("/api/")
-        response = (api_guard(request) if is_api else None) or await call_next(request)
+        path = request.scope["path"]          # celui du routage, sans passer par l'en-tête Host
+        is_api = path == "/api" or path.startswith("/api/")
+        if not _host_allowed(request.headers.get("host"), settings.allowed_hosts):
+            response = JSONResponse({"detail": "nom d'hôte non autorisé : ajoutez-le à EXTRANALYZER_ALLOWED_HOSTS, "
+                                               "ou ouvrez l'application par son adresse IP"}, status_code=421)
+        else:
+            response = api_guard(request, path) if is_api else None
+        if response is None:
+            try:
+                response = await call_next(request)
+            except Exception:      # ici plutôt que chez Starlette, dont la réponse n'aurait aucun de ces en-têtes
+                log.exception("erreur non gérée (%s %r)", request.method, path)
+                response = JSONResponse({"detail": "erreur interne du serveur"}, status_code=500)
         response.headers.update(SECURITY_HEADERS)
-        if is_api:
-            response.headers["Cache-Control"] = "no-store"
-        elif request.url.path.startswith("/static/"):
-            # Revalidation à chaque chargement (304 si inchangé) : après un déploiement, un téléphone ne garde
-            # pas d'anciens modules JS face à un index.html neuf.
-            response.headers["Cache-Control"] = "no-cache"
+        # Pages et modules : redemandés à chaque chargement (304 pour un module inchangé). Après un déploiement, un
+        # téléphone ne garde ni d'anciens modules JS face à un index.html neuf, ni l'inverse.
+        response.headers["Cache-Control"] = "no-store" if is_api else "no-cache"
         return response
 
     api = APIRouter(prefix="/api")
@@ -296,7 +355,13 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
         ip = request.client.host if request.client else "inconnue"
         if not limiter.acquire(ip):
             raise HTTPException(429, "trop de tentatives, réessayez dans une minute")
-        if not verify_password(body.password, settings.password_hash):
+        if not login_slot.acquire(timeout=LOGIN_WAIT_S):      # l'essai reste compté : chaque attente occupe un fil
+            raise HTTPException(503, "serveur occupé, réessayez dans un instant")
+        try:
+            correct = verify_password(body.password, settings.password_hash)
+        finally:
+            login_slot.release()
+        if not correct:
             raise HTTPException(401, "mot de passe incorrect")
         limiter.succeeded(ip)
         response.set_cookie(SESSION_COOKIE, sessions.issue(), max_age=SESSION_MAX_AGE, path="/",
@@ -305,13 +370,17 @@ def create_app(settings: Settings, enabled_tabs: list[str] | None = None,
 
     @api.post("/logout")
     def logout(request: Request, response: Response):
-        sessions.revoke(request.cookies.get(SESSION_COOKIE))     # le jeton ne vaut plus rien, même copié
+        try:
+            sessions.revoke(request.cookies.get(SESSION_COOKIE))     # le jeton ne vaut plus rien, même copié
+        except OSError as exc:       # disque plein : révoqué en mémoire seulement, mais le navigateur oublie le sien
+            log.warning("déconnexion non enregistrée (%s) : le jeton redeviendra valable au redémarrage",
+                        type(exc).__name__)
         response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict", secure=False)
         return {"ok": True}
 
     @api.get("/tabs")
     def list_tabs():
-        return [{"id": t.id, "title": t.title, "order": t.order} for t in tabs]
+        return [{"id": t.id, "title": t.title, "order": t.order, "group": t.group} for t in tabs]
 
     @api.get("/meta")
     def meta(conn: Annotated[sqlite3.Connection, Depends(get_conn)]):

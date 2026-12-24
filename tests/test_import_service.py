@@ -11,6 +11,7 @@ from app.classify.normalize import normalize_label
 from app.importer.creditmutuel import CreditMutuelParser
 from app.importer.service import delete_document, import_pdf, reanalyse_all, resolve_conflict, tx_key
 from app.store.db import connect
+from app.store.files import write_durable
 from pdfgen import FSection, FTx, make_statement
 
 CC = "C/C EUROCOMPTE TEST N° 00000000001 en euros (GD)"
@@ -808,3 +809,18 @@ def test_pdf_fills_hole_between_synced_periods(tmp_path, conn, pdf_dir):
     _api_tx(conn, "00000000001", "2024-05-02")      # reprise après le trou
     report = import_pdf(conn, _pdf(tmp_path, "a.pdf", [_cc_section()]), "a.pdf", pdf_dir, PARSERS, Recorder())
     assert [s.status for s in report.sections] == ["ok"]
+
+
+def test_statement_is_on_disk_before_the_import_is_committed(conn, tmp_path, pdf_dir, monkeypatch):
+    """Une coupure de courant juste après l'import ne doit pas laisser un PDF vide pour un relevé validé."""
+    written = []
+
+    def recorded(path, data):
+        written.append((path.name, conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]))
+        write_durable(path, data)
+    monkeypatch.setattr("app.importer.service.write_durable", recorded)
+    data = _pdf(tmp_path, "a.pdf", [_cc_section()])
+    import_pdf(conn, data, "a.pdf", pdf_dir, PARSERS, Recorder())
+    name = f"{hashlib.sha256(data).hexdigest()}.pdf"
+    assert written == [(name, 0)]
+    assert [p.name for p in pdf_dir.iterdir()] == [name] and (pdf_dir / name).read_bytes() == data

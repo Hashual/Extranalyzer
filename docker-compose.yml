@@ -16,6 +16,8 @@ services:
       # Tickets de caisse : la boîte Gmail se connecte depuis l'onglet Connexions. Option avancée (voir README) :
       # EXTRANALYZER_GMAIL_USER et EXTRANALYZER_GMAIL_APP_PASSWORD(_FILE) ici, prioritaires sur l'interface.
       EXTRANALYZER_RECEIPT_LABELS: ${RECEIPT_LABELS:-Super U/Tickets de caisses=superu;intermarche/Tickets de caisses=intermarche}
+      # Seulement si l'application s'ouvre par un nom public (comptes.example.com) : le déclarer dans .env (ALLOWED_HOSTS)
+      EXTRANALYZER_ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
     read_only: true
     mem_limit: 256m
     cpus: 1.0

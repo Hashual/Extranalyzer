@@ -11,6 +11,11 @@ class Tab:
     title: str
     order: int
     router: APIRouter       # monté sous /api/tabs/<id>/
+    group: str = "suivi"    # rubrique du menu : clé de GROUPS
+
+
+# Rubriques du menu, dans l'ordre d'affichage.
+GROUPS = {"suivi": "Suivi", "operations": "Opérations", "patrimoine": "Patrimoine", "reglages": "Réglages"}
 
 
 def load_tab(tab_id: str) -> Tab:
@@ -24,6 +29,8 @@ def load_tab(tab_id: str) -> Tab:
     tab = getattr(module, "TAB", None)
     if not isinstance(tab, Tab) or tab.id != tab_id:
         raise RuntimeError(f"le module {module_name} doit exposer TAB = Tab(id={tab_id!r}, ...)")
+    if tab.group not in GROUPS:
+        raise RuntimeError(f"rubrique inconnue pour l'onglet {tab_id} : {tab.group}")
     return tab
 
 

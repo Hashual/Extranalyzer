@@ -53,7 +53,8 @@ def store_fetch(conn: sqlite3.Connection, source: str, fetch: AccountFetch) -> t
                                         None if tx.value_date is None else tx.value_date.isoformat(),
                                         tx.label, norm, cents, source=source)
         conn.execute("INSERT INTO external_transactions(transaction_id, raw_json) VALUES (?, ?)",
-                     (tx_id, json.dumps(tx.raw, ensure_ascii=False, sort_keys=True)))
+                     # ASCII : un champ brut peut contenir un demi-emoji, inencodable en UTF-8
+                     (tx_id, json.dumps(tx.raw, ensure_ascii=True, sort_keys=True)))
         inserted.append(tx_id)
     return inserted, skipped
 

@@ -1,5 +1,5 @@
-// Onglet « Règles » : tableau modifiable des règles de classement (motif, correspondance, sens, compte,
-// catégorie, priorité), ajout, suppression et aperçu des libellés reconnus par un motif.
+// Onglet « Règles » : liste filtrable des règles de classement ; chaque ligne s'ouvre sur son formulaire (motif,
+// correspondance, sens, compte, catégorie, priorité), avec suppression et aperçu des libellés reconnus. Ajout en tête.
 import { categorySelect, confirmDialog, el, emptyNote, score, section } from "../ui.js";
 
 export const id = "regles";
@@ -11,6 +11,8 @@ const MATCHES = [
   ["regex", "expression régulière"],
 ];
 const DIRECTIONS = [["", "débit ou crédit"], ["debit", "débit"], ["credit", "crédit"]];
+
+const newRule = { open: false, draft: undefined };      // règle en cours de saisie, gardée d'un rafraîchissement à l'autre
 
 function options(pairs, selected, label) {
   const select = el("select", { attrs: { "aria-label": label } },
@@ -72,7 +74,7 @@ async function showPreview(ctx, box, body) {
 }
 
 function newRuleCard(meta, ctx) {
-  const { fields, read } = ruleFields(meta);
+  const { fields, read } = ruleFields(meta, newRule.draft);
   const error = el("p", { className: "error", attrs: { role: "alert" } });
   const box = previewBox();
   const previewButton = el("button", { type: "button", text: "Aperçu" });
@@ -88,22 +90,36 @@ function newRuleCard(meta, ctx) {
     add.disabled = true;
     try {
       await ctx.api.post("/tabs/regles", body);
+      newRule.draft = undefined;
       await ctx.refresh();
     } catch (e) {
       error.textContent = `Ajout impossible : ${e.message}`;
       add.disabled = false;
     }
   });
-  return section("Nouvelle règle",
+  const keep = () => { newRule.draft = read(); };
+  for (const field of Object.values(fields)) {
+    field.addEventListener("input", keep);
+    field.addEventListener("change", keep);
+  }
+  return el("details", { className: "card", open: newRule.open,
+    on: { toggle: (event) => { newRule.open = event.target.open; } } }, el("summary", { text: "Nouvelle règle" }),
     el("p", { className: "muted",
               text: "Une nouvelle règle classe les opérations encore à classer. La priorité la plus haute l'emporte ; " +
                     "laissée vide, elle dépend de la précision du motif." }),
-    el("div", { className: "rule-form" }, fields.pattern, fields.match, fields.direction, fields.account,
-       fields.category, fields.priority, previewButton, add),
-    error, box);
+    ruleForm(fields), el("div", { className: "row-actions" }, add, previewButton), error, box);
 }
 
-function ruleRow(rule, meta, ctx) {
+/** Champs d'une règle, chacun sous son intitulé. */
+function ruleForm(fields) {
+  const labels = { pattern: "Motif", match: "Correspondance", category: "Catégorie", direction: "Sens",
+    account: "Compte", priority: "Priorité" };
+  return el("div", { className: "rule-form" }, Object.entries(labels).map(([key, label]) =>
+    el("label", { className: `rule-${key}` }, el("span", { className: "field-label", text: label }), fields[key])));
+}
+
+/** Formulaire de modification d'une règle, construit à l'ouverture de sa ligne. */
+function ruleEditor(rule, meta, ctx) {
   const { fields, read } = ruleFields(meta, rule);
   const error = el("p", { className: "error cell-error", attrs: { role: "alert" } });
   const box = previewBox();
@@ -147,25 +163,41 @@ function ruleRow(rule, meta, ctx) {
     }
   });
 
-  // `data-label` : intitulé de colonne affiché devant chaque champ quand le tableau passe en fiches (téléphone).
-  const cell = (label, className, ...children) => el("td", { className, attrs: { "data-label": label } }, ...children);
-  return el("tr", {},
-    cell("Motif", "pattern", fields.pattern, box),
-    cell("Correspondance", "", fields.match),
-    cell("Sens", "", fields.direction),
-    cell("Compte", "", fields.account),
-    cell("Catégorie", "", fields.category),
-    cell("Priorité", "num", fields.priority),
-    el("td", { className: "num", attrs: { "data-label": "Opérations" }, text: String(rule.tx_count) }),
-    el("td", { className: "actions" }, el("div", { className: "row-actions" }, previewButton, save, remove), error));
+  return el("div", { className: "rule-editor" }, ruleForm(fields),
+    el("div", { className: "row-actions" }, save, previewButton, remove), error, box);
 }
 
-function rulesTable(rules, meta, ctx) {
-  const head = el("thead", {}, el("tr", {},
-    ["Motif", "Correspondance", "Sens", "Compte", "Catégorie", "Priorité", "Opérations", ""].map((h) =>
-      el("th", { scope: "col", className: ["Priorité", "Opérations"].includes(h) ? "num" : "", text: h }))));
-  const body = el("tbody", {}, rules.map((r) => ruleRow(r, meta, ctx)));
-  return el("div", { className: "table-wrap scroll-x" }, el("table", { className: "data-table rules-table" }, head, body));
+const matchName = (match) => MATCHES.find(([value]) => value === match)?.[1] || match;
+
+function ruleItem(rule, meta, ctx) {
+  const details = [DIRECTIONS.find(([value]) => value && value === rule.direction)?.[1],
+    meta.accounts.find((a) => a.id === rule.account_id)?.label].filter(Boolean);
+  const item = el("details", { className: "rule-item" },
+    el("summary", {},
+      el("span", { className: "rule-what" }, el("span", { className: "muted small", text: `${matchName(rule.match)} ` }),
+        el("strong", { text: rule.pattern }),
+        details.length ? el("span", { className: "muted small", text: ` · ${details.join(" · ")}` }) : null),
+      el("span", { className: "rule-target", text: `→ ${rule.category_path}` }),
+      el("span", { className: "muted small num", text: `${rule.tx_count} op.` })));
+  item.addEventListener("toggle", () => {
+    if (item.open && item.childElementCount === 1) item.append(ruleEditor(rule, meta, ctx));
+  });
+  return item;
+}
+
+function rulesList(rules, meta, ctx) {
+  const items = rules.map((rule) => ({ node: ruleItem(rule, meta, ctx),
+    text: `${rule.pattern} ${rule.category_path}`.toLowerCase() }));
+  const none = emptyNote("Aucune règle ne correspond.");
+  none.hidden = true;
+  const search = el("input", { type: "search", placeholder: "Filtrer par motif ou catégorie",
+    attrs: { "aria-label": "Filtrer les règles" } });
+  search.addEventListener("input", () => {
+    const wanted = search.value.trim().toLowerCase();
+    for (const { node, text } of items) node.hidden = !text.includes(wanted);
+    none.hidden = items.some(({ node }) => !node.hidden);
+  });
+  return [el("div", { className: "filters" }, search), el("div", { className: "rule-list" }, items.map((i) => i.node)), none];
 }
 
 export async function render(container, ctx) {
@@ -178,5 +210,5 @@ export async function render(container, ctx) {
       el("p", { className: "muted auto-info",
                 text: `${auto.count} opération${auto.count > 1 ? "s" : ""} classée${auto.count > 1 ? "s" : ""} ` +
                       `automatiquement (seuil ${score(auto.threshold)})` }),
-      rules.length ? rulesTable(rules, meta, ctx) : emptyNote("Aucune règle.")));
+      ...(rules.length ? rulesList(rules, meta, ctx) : [emptyNote("Aucune règle.")])));
 }

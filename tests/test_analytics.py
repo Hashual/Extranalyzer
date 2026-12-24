@@ -98,7 +98,7 @@ def test_empty_period_and_empty_accounts(conn):
 
 def test_previous_period():
     assert previous_period(Period(date(2025, 1, 1), date(2025, 3, 31))) == Period(
-        date(2024, 10, 3), date(2024, 12, 31))
+        date(2024, 10, 1), date(2024, 12, 31))
 
 
 def test_by_category_levels(conn):
@@ -139,7 +139,8 @@ def test_recurring(conn):
     tx(conn, 1, "2025-03-09", -100, 5, label="Var")
     r = recurring(conn, Period(date(2025, 1, 1), date(2025, 3, 31)), None)
     assert r == [{"label_norm": "streamix", "avg_amount": Decimal("5.99"),
-                  "months": ["2025-01", "2025-02", "2025-03"]}]
+                  "months": ["2025-01", "2025-02", "2025-03"],
+                  "current_amount": Decimal("5.99"), "last_month": "2025-03"}]
 
 
 def test_child_drilldown_adds_up_to_parent(conn):
@@ -183,7 +184,8 @@ def test_recurring_prefers_most_recent_price(conn):
         tx(conn, 1, f"2025-{m}-05", -1399, 5, label="Streamix")
     r = recurring(conn, Period(date(2025, 1, 1), date(2025, 6, 30)), None)
     assert r == [{"label_norm": "streamix", "avg_amount": Decimal("13.99"),
-                  "months": ["2025-04", "2025-05", "2025-06"]}]
+                  "months": ["2025-04", "2025-05", "2025-06"],
+                  "current_amount": Decimal("13.99"), "last_month": "2025-06"}]
 
 
 def test_recurring_sums_month_gap_and_exclusions(conn):
@@ -201,7 +203,8 @@ def test_recurring_sums_month_gap_and_exclusions(conn):
         tx(conn, 1, f"2025-{m}-10", -900, 4, label="Epargne")
     r = recurring(conn, Period(date(2025, 1, 1), date(2025, 5, 31)), None)
     assert r == [{"label_norm": "cantine", "avg_amount": Decimal("10.00"),
-                  "months": ["2025-01", "2025-02", "2025-03"]}]
+                  "months": ["2025-01", "2025-02", "2025-03"],
+                  "current_amount": Decimal("10.00"), "last_month": "2025-03"}]
 
 
 def test_unclassified_count_all_accounts_all_dates_without_mirrors(conn):

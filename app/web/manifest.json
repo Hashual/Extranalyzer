@@ -1,0 +1,17 @@
+{
+  "name": "Extranalyzer",
+  "short_name": "Extranalyzer",
+  "description": "Analyse de comptes bancaires personnels",
+  "lang": "fr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f7f9",
+  "theme_color": "#2563d4",
+  "icons": [
+    { "src": "/static/icons/icon.svg", "type": "image/svg+xml", "sizes": "any" },
+    { "src": "/static/icons/icon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "/static/icons/icon-512.png", "type": "image/png", "sizes": "512x512" },
+    { "src": "/static/icons/icon-maskable-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
+  ]
+}

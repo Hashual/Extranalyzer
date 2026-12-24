@@ -7,6 +7,9 @@ Habitudes : les mois complets (au plus `HISTORY_MONTHS`) avant le mois de `today
 par les données. Elles servent à répartir un objectif dans le mois (le loyer part le 1er : l'« attendu à ce
 jour » le sait), à projeter la fin de période et à proposer des objectifs.
 
+Données en retard (relevé pas encore importé, synchro en panne) : au-delà de `STALE_DAYS`, le suivi s'arrête au dernier
+jour connu. Les jours manquants sont estimés d'après les habitudes au lieu de compter pour 0 €.
+
 Tout est calculé en centimes ; les montants de dépense sont positifs (remboursements déduits).
 """
 import calendar
@@ -18,6 +21,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 
+from app.analytics.coverage import STALE_DAYS, last_covered
 from app.analytics.periods import Period, clip_month, month_keys
 from app.analytics.recurring import recurring
 from app.analytics.totals import ANALYSIS_FROM, EFFECTIVE_KIND, UNCLASSIFIED, scope_clause, totals
@@ -25,6 +29,7 @@ from app.importer.amounts import from_cents
 from app.store.repo import fold
 
 HISTORY_MONTHS = 6
+EDGE_DAYS = 5                   # un mois dont il manque plus de jours à un bout des données n'est pas complet
 RISK_MARGIN = 1.10              # dépensé > attendu × 1,1 : à surveiller
 RISK_MIN_CENTS = 500            # … et d'au moins 5 €, pour ne pas alerter sur des centimes
 SMALL_PURCHASE_CENTS = 1500     # « petits achats » : moins de 15 €
@@ -43,11 +48,11 @@ CATEGORY_TIPS = {
                "coûtent souvent 20 à 30 % moins cher.",
     "RESTAURATION": "préparer ses déjeuners quelques jours par semaine fait vite baisser ce poste ; se fixer un "
                     "nombre de restos par mois est plus parlant qu'un montant.",
-    "TRANSPORT": "covoiturage, abonnement de transport ou comparateur de prix du carburant selon tes trajets.",
+    "TRANSPORT": "covoiturage, abonnement de transport ou comparateur de prix du carburant selon vos trajets.",
     "SHOPPING": "la règle des 48 h (attendre deux jours avant un achat non prévu) élimine une bonne partie des "
                 "achats impulsifs.",
-    "LOISIRS": "regarde les cartes d'abonnement et tarifs réduits avant de payer plein tarif.",
-    "FACTURES": "compare chaque année box, mobile et énergie : changer d'offre prend souvent dix minutes.",
+    "LOISIRS": "regardez les cartes d'abonnement et tarifs réduits avant de payer plein tarif.",
+    "FACTURES": "comparez chaque année box, mobile et énergie : changer d'offre prend souvent dix minutes.",
 }
 
 
@@ -109,12 +114,14 @@ class Targets:
 
 
 class Spend:
-    """Dépenses par catégorie racine (None : débits à classer) et par jour, sur [start, end]."""
+    """Dépenses par catégorie racine (None : débits à classer) et par jour, sur [start, end] ; dates de la première et
+    de la dernière opération, et dernier jour que les données couvrent (`until`)."""
 
     def __init__(self, conn: sqlite3.Connection, start: date, end: date, account_ids: list[int] | None):
         self.days: dict[tuple[int | None, str], list[int]] = {}
         self.first: str | None = None
         self.last: str | None = None
+        self.until: date | None = None
         if account_ids is not None and not account_ids:
             return
         where, params = scope_clause(Period(start, end), account_ids)
@@ -131,6 +138,8 @@ class Spend:
         where, params = scope_clause(everything, account_ids)
         self.first, self.last = conn.execute(
             f"SELECT MIN(t.op_date), MAX(t.op_date) {ANALYSIS_FROM} WHERE {where}", params).fetchone()
+        until = max(filter(None, (self.last, last_covered(conn, account_ids))), default=None)
+        self.until = None if until is None else date.fromisoformat(until)
 
     def window(self, cat: int | None, month: str, d1: int, d2: int) -> int:
         days = self.days.get((cat, month))
@@ -149,13 +158,22 @@ class Spend:
 
 
 def history_months(spend: Spend, today: date) -> list[str]:
-    """Mois complets avant celui de `today` (au plus HISTORY_MONTHS), couverts par les données."""
+    """Mois complets avant celui de `today` (au plus HISTORY_MONTHS), couverts par les données.
+
+    Un premier mois commencé trop tard (première synchro) ou un dernier arrêté trop tôt n'aurait ni loyer ni salaire :
+    il fausserait toutes les moyennes. Il n'est gardé que s'il n'y a rien d'autre, pour un nouvel utilisateur."""
     if spend.first is None:
         return []
     current = month_of(today)
     first, last = spend.first[:7], spend.last[:7]
     months = [_shift(current, -i) for i in range(HISTORY_MONTHS, 0, -1)]
-    return [m for m in months if first <= m <= last]
+    known = [m for m in months if first <= m <= last]
+    partial = set()
+    if int(spend.first[8:10]) > EDGE_DAYS:
+        partial.add(first)
+    if _days_in(month_of(spend.until)) - spend.until.day > EDGE_DAYS:
+        partial.add(month_of(spend.until))
+    return [m for m in known if m not in partial] or known
 
 
 def _load(conn, start: date, end: date, account_ids, today: date) -> tuple[Spend, list[str]]:
@@ -218,29 +236,43 @@ def _cents(value: float | None) -> int | None:
 
 def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, today: date) -> dict:
     """Suivi de la période : une ligne par catégorie racine de dépense (plus « À classer »), totaux, rythme,
-    et l'évolution objectif / dépensé des 12 mois finissant avec la période."""
+    et l'évolution objectif / dépensé des 12 mois finissant avec la période.
+
+    `data_until` : dernier jour couvert par les données. `data_stale` : il est trop ancien pour la période en cours ;
+    « attendu » se lit alors à ce jour-là, la projection y commence, et il n'y a plus de « reste par jour »."""
     chart_months = [_shift(month_of(p.end), -i) for i in range(11, -1, -1)]
     spend, hist = _load(conn, min(p.start, _month_period(chart_months[0]).start), p.end, account_ids, today)
     habits, targets = Habits(spend, hist), Targets(conn)
     in_progress = p.start <= today <= p.end
-    rows = []
+    data_until = None if spend.until is None else min(spend.until, today)
+    stale = in_progress and data_until is not None and (today - data_until).days > STALE_DAYS
+    known = data_until if stale else today              # dernier jour dont les dépenses sont connues
+    rows, total_spent, months = [], 0, month_keys(p)
     for cid, name in [*budget_categories(conn), (None, UNCLASSIFIED)]:
         target = expected = remaining = None
         spent = spend.between(cid, p)
-        for mk in month_keys(p):
+        total_spent += spent
+        tracked, months_tracked, left_tracked = 0, 0, 0.0        # mois qui ont un objectif : seuls comparables à lui
+        for mk in months:
             mp = clip_month(p, mk)
             monthly = targets.get(cid, mk) if cid is not None else None
             if monthly is not None:
                 target = (target or 0) + monthly * habits.share(cid, mk, mp.start.day, mp.end.day)
+                tracked += spend.window(cid, mk, mp.start.day, mp.end.day)
+                months_tracked += 1
             if in_progress:
-                if monthly is not None and mp.start <= today:
-                    elapsed = habits.share(cid, mk, mp.start.day, min(mp.end, today).day)
+                if monthly is not None and mp.start <= known:
+                    elapsed = habits.share(cid, mk, mp.start.day, min(mp.end, known).day)
                     expected = (expected or 0) + monthly * elapsed
-                if mp.end > today:
-                    left = habits.typical(cid, mk, max(mp.start, today + timedelta(days=1)).day, mp.end.day)
+                if mp.end > known:
+                    left = habits.typical(cid, mk, max(mp.start, known + timedelta(days=1)).day, mp.end.day)
                     remaining = None if left is None else (remaining or 0) + left
+                    if monthly is not None:
+                        left_tracked += left or 0
         if in_progress and remaining is None and hist:
             remaining = 0.0
+        if target is not None:
+            spent, remaining = tracked, None if remaining is None else left_tracked
         projection = spent + remaining if in_progress and remaining is not None else None
         if cid is None and not spent and not projection:
             continue                                    # pas de ligne « À classer » vide
@@ -251,12 +283,14 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
             "expected": _cents(expected), "projection": _cents(projection),
             "monthly_target": None if cid is None else targets.get(cid, month_of(min(max(today, p.start), p.end))),
             "status": _status(target_c, spent, expected, projection),
+            "partial": 0 < months_tracked < len(months),          # des mois de la période n'ont pas d'objectif
         })
     budgeted = [r for r in rows if r["target"] is not None]
     days_left = (p.end - today).days + 1 if in_progress else 0
     total_target = sum(r["target"] for r in budgeted)
     spent_budgeted = sum(r["spent"] for r in budgeted)
     proj = [r["projection"] for r in budgeted if r["projection"] is not None]
+    expected = [r["expected"] for r in budgeted if r["expected"] is not None]
     monthly = []
     for mk in chart_months:
         cats = [(cid, targets.get(cid, mk)) for cid, _ in budget_categories(conn)]
@@ -267,15 +301,16 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
                         + spend.month(None, mk)})
     return {
         "today": today, "in_progress": in_progress, "days_left": days_left,
+        "data_until": data_until, "data_stale": stale,
         "history_months": hist,
         "rows": rows,
         "totals": {
             "target": total_target if budgeted else None,
             "spent_budgeted": spent_budgeted,
-            "spent_unbudgeted": sum(r["spent"] for r in rows if r["target"] is None),
-            "expected": sum(r["expected"] or 0 for r in budgeted) if in_progress and budgeted else None,
+            "spent_unbudgeted": total_spent - spent_budgeted,
+            "expected": sum(expected) if expected else None,
             "projection": sum(proj) if in_progress and len(proj) == len(budgeted) and budgeted else None,
-            "per_day": (total_target - spent_budgeted) / days_left if budgeted and days_left else None,
+            "per_day": (total_target - spent_budgeted) / days_left if budgeted and days_left and not stale else None,
         },
         "monthly": monthly,
     }
@@ -363,13 +398,14 @@ def insights(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None,
     t = totals(conn, p, account_ids)
     expenses = int(t.expenses * 100)
     merchants, (small_count, small_total) = ([], (0, 0)) if empty else _top_merchants(conn, p, account_ids)
-    months_in_period = len(month_keys(p))
+    known_end = max(p.start, min(p.end, today))        # « Année » ou « Trimestre » en cours : pas de mois à venir
+    months_in_period = len(month_keys(Period(p.start, known_end)))
 
-    year = Period(_month_period(_shift(month_of(p.end), -11)).start, p.end)   # 12 mois finissant avec la période
-    active_from = _shift(month_of(p.end), -1)
-    subs = [r for r in recurring(conn, year, account_ids) if r["months"][-1] >= active_from]
+    year = Period(_month_period(_shift(month_of(known_end), -11)).start, known_end)     # 12 mois jusque-là
+    active_from = _shift(month_of(known_end), -1)
+    subs = [r for r in recurring(conn, year, account_ids) if r["last_month"] >= active_from]
     subscriptions = [{"label": r["label_norm"], "name": merchant_name(r["label_norm"]),
-                      "monthly": int(r["avg_amount"] * 100), "yearly": int(r["avg_amount"] * 100) * 12,
+                      "monthly": int(r["current_amount"] * 100), "yearly": int(r["current_amount"] * 100) * 12,
                       "months": len(r["months"])} for r in subs]
 
     tips: list[dict] = []
@@ -405,11 +441,11 @@ def insights(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None,
             now = by_cat[cid] / months_in_period
             if usual > 0 and now > usual * 1.2 and now - usual >= 3000 and p.end < today:   # période terminée
                 tips.append({"level": "warn", "text": f"« {name} » : {euros(now)} par mois sur la période, "
-                             f"+{(now / usual - 1) * 100:.0f} % par rapport à ton habitude ({euros(usual)})."})
+                             f"+{(now / usual - 1) * 100:.0f} % par rapport à votre habitude ({euros(usual)})."})
     if subscriptions:
         yearly = sum(s["yearly"] for s in subscriptions)
-        tips.append({"level": "info", "text": f"Tes dépenses récurrentes représentent {euros(yearly)} par an. "
-                     "Passe-les en revue : chaque abonnement de 10 € par mois résilié, c'est 120 € par an."})
+        tips.append({"level": "info", "text": f"Vos dépenses récurrentes représentent {euros(yearly)} par an. "
+                     "Passez-les en revue : chaque abonnement de 10 € par mois résilié, c'est 120 € par an."})
     if expenses > 0 and small_total > 0.05 * expenses:
         tips.append({"level": "info", "text": f"{small_count} petits achats de moins de 15 € totalisent "
                      f"{euros(small_total)} ({small_total / expenses * 100:.0f} % des dépenses) : c'est souvent là "
@@ -418,14 +454,14 @@ def insights(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None,
     if income > 0:
         rate = int(t.savings_net * 100) / income
         if rate < 0.10:
-            tips.append({"level": "warn", "text": f"Tu as épargné {rate * 100:.0f} % de tes revenus sur la période ; "
+            tips.append({"level": "warn", "text": f"Vous avez épargné {rate * 100:.0f} % de vos revenus sur la période ; "
                          "le repère courant (règle 50/30/20) est de 20 %."})
         elif rate >= 0.20:
-            tips.append({"level": "good", "text": f"Tu as épargné {rate * 100:.0f} % de tes revenus sur la "
+            tips.append({"level": "good", "text": f"Vous avez épargné {rate * 100:.0f} % de vos revenus sur la "
                          "période : au-dessus du repère de 20 %, bravo."})
     unclassified = int(t.unclassified_debits * 100)
     if expenses > 0 and unclassified > 0.05 * expenses:
-        tips.append({"level": "info", "text": f"{euros(unclassified)} de dépenses sont encore à classer : classe-les "
+        tips.append({"level": "info", "text": f"{euros(unclassified)} de dépenses sont encore à classer : classez-les "
                      "pour un suivi de budget fiable."})
     heavy = sorted(((amt, name) for (cid, name) in cats for amt in [by_cat[cid]] if amt > 0), reverse=True)[:3]
     for amount, name in heavy:

@@ -1,9 +1,10 @@
 import sqlite3
+from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
 
-from app.analytics.periods import Period, clip_month, month_keys
+from app.analytics.periods import Period, month_keys
 from app.importer.amounts import from_cents
 
 UNCLASSIFIED = "À classer"
@@ -53,15 +54,18 @@ def unclassified_count(conn: sqlite3.Connection) -> int:
 
 def scope_clause(p: Period, account_ids: list[int] | None, include_mirrors: bool = False) -> tuple[str, list]:
     """Clause WHERE commune sur `transactions t JOIN accounts a` : période, comptes
-    (None -> comptes courants, [] -> rien) et, sauf `include_mirrors`, sans jambes miroir."""
+    (None -> comptes courants, [] -> rien) et, sauf `include_mirrors`, sans jambes miroir.
+
+    Les « + » laissent à SQLite le seul index des dates. Sans statistiques, il choisirait celui de `mirror_of` (presque
+    toujours NULL) ou celui des comptes, et relirait tout l'historique pour un mois."""
     clause = "t.op_date BETWEEN ? AND ?"
     params: list = [p.start.isoformat(), p.end.isoformat()]
     if not include_mirrors:
-        clause += " AND t.mirror_of IS NULL"
+        clause += " AND +t.mirror_of IS NULL"
     if account_ids is None:
         clause += " AND a.kind = 'checking'"
     else:
-        clause += f" AND t.account_id IN ({','.join('?' * len(account_ids))})"
+        clause += f" AND +t.account_id IN ({','.join('?' * len(account_ids))})"
         params += list(account_ids)
     return clause, params
 
@@ -153,27 +157,42 @@ def by_category(
     return result
 
 
+def category_rank(conn: sqlite3.Connection, data: Period, account_ids: list[int] | None) -> list[tuple[int, str]]:
+    """(id, nom) des catégories de dépense, de la plus dépensée à la moins dépensée sur `data` (tout l'historique).
+    La couleur d'une catégorie en dépend : elle est la même d'une période et d'un onglet à l'autre."""
+    return [(cid, name) for cid, name, _ in by_category(conn, data, account_ids, "expense", "parent") if cid is not None]
+
+
 def monthly_series(
     conn: sqlite3.Connection, p: Period, account_ids: list[int] | None
 ) -> list[dict]:
-    series = []
-    for key in month_keys(p):
-        mp = clip_month(p, key)
-        t = totals(conn, mp, account_ids)
-        cats = {
-            cid: (name, amt)
-            for cid, name, amt in by_category(conn, mp, account_ids, "expense", "parent")
-        }
-        series.append(
-            {
-                "month": key,
-                "expenses": t.expenses,
-                "income": t.income,
-                "savings_net": t.savings_net,
-                "by_category": {name: amt for name, amt in cats.values()},
-            }
-        )
-    return series
+    """Dépenses, revenus et épargne de chaque mois de la période, dépenses par catégorie racine comprises : mêmes
+    définitions que `totals` et `by_category`, en une seule lecture (la page d'accueil la demande sur des années)."""
+    months = {key: {"expenses": 0, "income": 0, "savings_net": 0, "by_category": defaultdict(int)}
+              for key in month_keys(p)}
+    rows = []
+    if account_ids is None or account_ids:
+        where, params = scope_clause(p, account_ids)
+        rows = conn.execute(
+            f"""SELECT substr(t.op_date, 1, 7), ({EFFECTIVE_KIND}), t.amount_cents < 0, COALESCE(pc.name, c.name),
+                       SUM(t.amount_cents), SUM({SIGNED_AMOUNT['savings']})
+                {ANALYSIS_FROM} LEFT JOIN categories pc ON pc.id = c.parent_id
+                WHERE {where} GROUP BY 1, 2, 3, 4""", params)
+    for key, kind, debit, name, cents, saved in rows:
+        month = months[key]
+        if kind == "expense" or (kind is None and debit):
+            month["expenses"] -= cents
+            # Somme, et non affectation : une catégorie peut s'appeler « À classer » elle aussi.
+            month["by_category"][UNCLASSIFIED if kind is None else name] -= cents
+        elif kind == "income":
+            month["income"] += cents
+        elif kind == "savings":
+            month["savings_net"] += saved
+    return [{"month": key, "expenses": from_cents(m["expenses"]), "income": from_cents(m["income"]),
+             "savings_net": from_cents(m["savings_net"]),
+             "by_category": {name: from_cents(cents) for name, cents in
+                             sorted(m["by_category"].items(), key=lambda item: (-item[1], item[0]))}}
+            for key, m in months.items()]
 
 
 def top_increases(

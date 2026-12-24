@@ -3,10 +3,13 @@
 Aucune fonction ne valide : l'appelant possède la transaction. Les transactions `manual=1` ne sont
 jamais modifiées par les règles.
 """
+import logging
 import re
 import sqlite3
 from dataclasses import dataclass
 from typing import Literal
+
+log = logging.getLogger(__name__)
 
 MATCHES = ("contains", "startswith", "regex")
 DIRECTIONS = (None, "debit", "credit")
@@ -28,7 +31,110 @@ def default_priority(pattern: str, match: str, direction: str | None, account_id
             + (3 if match == "startswith" else 0))
 
 
-def _validate(pattern: str, match: str, direction: str | None) -> None:
+# --- Expressions régulières trop lentes ------------------------------------------------------------------------
+# `re` essaie une à une toutes les façons de répartir le texte entre des répétitions voisines, et fige tout le serveur
+# pendant ce temps : `(\w+\s?)+:` prend plusieurs secondes sur un seul libellé, et une règle est rejouée à chaque
+# import et à chaque démarrage. Le coût est estimé d'après la structure du motif, avant de l'exécuter.
+
+MAX_REGEX_LEN = 200
+_LABEL_LEN = 100                 # ordre de grandeur d'un libellé
+_MAX_SPLITS = 3 * 10 ** 6        # trois répétitions libres ; au-delà, des dizaines de millisecondes par libellé
+_SAMPLE = frozenset(map(chr, range(32, 127))) | {"é"}
+
+
+class _TooSlow(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class _Splits:
+    """Répartitions possibles du texte déjà lu : `total`, dont `last` dues aux répétitions qui précèdent
+    immédiatement, lesquelles acceptent les caractères `chars`."""
+    total: int
+    last: int = 1
+    chars: frozenset[str] = frozenset()
+
+
+def _spread(s: _Splits, chars: frozenset[str], low: int, high: int) -> _Splits:
+    r"""Ajoute un élément répété de `low` à `high` fois. Il ne multiplie les répartitions que s'il accepte des
+    caractères de ses voisins : la frontière est libre dans `.*\w+`, imposée par le texte dans `\w+\s+`."""
+    choices = min(high - low + 1, _LABEL_LEN)
+    if chars & s.chars:
+        total, last = s.total * choices, choices if low else s.last * choices
+    else:
+        last = choices if low else max(s.last, choices)
+        total = s.total // s.last * last
+    if total > _MAX_SPLITS:
+        raise _TooSlow
+    return _Splits(total, last, chars if low else chars | s.chars)
+
+
+def _worst(*splits: _Splits) -> _Splits:
+    return _Splits(max(s.total for s in splits), 1, _SAMPLE)
+
+
+def _chars(atom) -> frozenset[str]:
+    compiled = re._compiler.compile(atom, re.IGNORECASE)
+    return frozenset(c for c in _SAMPLE if compiled.fullmatch(c))
+
+
+def _ambiguous(body) -> bool:
+    """Vrai si le contenu d'une répétition peut lire le même texte de plusieurs façons."""
+    low, high = body.getwidth()
+    return low != high or any(op in repr(body) for op in ("BRANCH", "ASSERT", "GROUPREF"))
+
+
+def _scan(items, s: _Splits, nested: bool = False) -> _Splits:
+    """Parcourt l'arbre de `re._parser` ; lève _TooSlow si le motif laisse trop de répartitions possibles."""
+    for i, (op, av) in enumerate(items):
+        name = str(op)
+        if name == "AT":
+            s = _Splits(1) if str(av) == "AT_BEGINNING" else s
+        elif name == "LITERAL":          # une lettre imposée n'occupe guère qu'une place sur dix
+            s = _spread(s, _chars(items[i:i + 1]), 1, 1)
+            s = _Splits(max(s.total // 10, 1))
+        elif name == "SUBPATTERN":
+            s = _scan(av[-1], s, nested)
+        elif name == "ATOMIC_GROUP":
+            s = _scan(av, s, nested)
+        elif name in ("ASSERT", "ASSERT_NOT"):
+            _scan(av[1], s, nested)      # ne consomme rien
+        elif name == "BRANCH":
+            s = _worst(*(_scan(branch, s, nested) for branch in av[1]))
+        elif name == "GROUPREF_EXISTS":
+            s = _worst(*(_scan(branch or [], s, nested) for branch in av[1:]))
+        elif name.endswith("REPEAT"):    # au plus, au moins ou possessive
+            low, high, body = av
+            if not _ambiguous(body):
+                s = _spread(s, _chars(body) if body.getwidth() == (1, 1) else _SAMPLE, low, high)
+                continue
+            if high > (1 if nested else 9):
+                raise _TooSlow
+            for _ in range(high):
+                s = _worst(s, _scan(body, s, nested or high > 1))
+        elif name in ("ANY", "IN", "NOT_LITERAL"):
+            s = _spread(s, _chars(items[i:i + 1]), 1, 1)
+        elif name == "GROUPREF":
+            s = _spread(s, _SAMPLE, 1, 1)
+        else:
+            raise NotImplementedError(name)
+    return s
+
+
+def _check_cost(pattern: str) -> None:
+    if len(pattern) > MAX_REGEX_LEN:
+        raise ValueError(f"expression régulière trop longue ({MAX_REGEX_LEN} caractères au plus)")
+    try:
+        # Une recherche peut commencer à chaque lettre du libellé.
+        _scan(re._parser.parse(pattern, re.IGNORECASE), _Splits(_LABEL_LEN))
+    except _TooSlow:
+        raise ValueError("expression régulière trop lente : elle enchaîne ou imbrique trop de répétitions (« .* », "
+                         "« + »…) ; séparez-les par du texte fixe ou choisissez « contient »") from None
+    except Exception as exc:       # module privé de Python, arbre inattendu : ne pas bloquer un motif valable
+        log.warning("coût d'une expression régulière non vérifié (%s)", type(exc).__name__)
+
+
+def _validate(pattern: str, match: str, direction: str | None, *, check_cost: bool = True) -> None:
     if match not in MATCHES:
         raise ValueError(f"type de correspondance inconnu : {match!r}")
     if direction not in DIRECTIONS:
@@ -36,9 +142,11 @@ def _validate(pattern: str, match: str, direction: str | None) -> None:
     if not pattern:
         raise ValueError("motif vide")
     if match == "regex":
+        if check_cost:
+            _check_cost(pattern)
         try:
             re.compile(pattern, re.IGNORECASE)
-        except re.error as exc:
+        except (re.error, OverflowError, RecursionError) as exc:
             raise ValueError(f"expression régulière invalide : {exc}") from exc
 
 
@@ -104,8 +212,12 @@ def apply_rules(conn: sqlite3.Connection, tx_ids: list[int] | None = None) -> in
     rules = _rules_by_precedence(conn)
     rows = _non_manual_rows(conn, tx_ids)
     hits, misses = [], []
+    winners: dict[tuple, _Rule | None] = {}      # un même libellé revient souvent : une seule recherche par cas
     for tx_id, label_norm, amount_cents, account_id in rows:
-        winner = next((r for r in rules if _matches(r, label_norm, amount_cents, account_id)), None)
+        key = (label_norm, amount_cents > 0, amount_cents < 0, account_id)
+        if key not in winners:
+            winners[key] = next((r for r in rules if _matches(r, label_norm, amount_cents, account_id)), None)
+        winner = winners[key]
         if winner is None:
             misses.append((tx_id,))
         else:
@@ -162,7 +274,9 @@ def update_rule(conn: sqlite3.Connection, rule_id: int, **fields) -> None:
         raise ValueError(f"règle {rule_id} introuvable")
     merged = dict(zip(("pattern", "match", "direction"), row)) | {
         k: v for k, v in fields.items() if k in ("pattern", "match", "direction")}
-    _validate(merged["pattern"], merged["match"], merged["direction"])
+    # Le coût n'est vérifié que si le motif change : une règle plus ancienne que ce contrôle reste modifiable.
+    _validate(merged["pattern"], merged["match"], merged["direction"],
+              check_cost=(merged["pattern"], merged["match"]) != tuple(row[:2]))
     if fields:
         conn.execute(f"UPDATE rules SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
                      (*fields.values(), rule_id))

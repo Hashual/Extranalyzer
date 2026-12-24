@@ -10,7 +10,8 @@ class ReceiptParser(Protocol):
     store: str
 
     def kind(self, pdf: Path) -> str | None:
-        """'receipt' (ticket), 'cb_slip' (ticket CB) ou None si le PDF n'est pas de cette enseigne."""
+        """'receipt' (ticket), 'cb_slip' (ticket CB) ou None si le PDF n'est pas de cette enseigne.
+        Lève `ReceiptParseError` si l'analyse a dû être abandonnée (PDF trop lourd ou trop long)."""
         ...
 
     def parse(self, pdf: Path) -> ParsedReceipt:

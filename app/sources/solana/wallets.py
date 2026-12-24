@@ -14,6 +14,7 @@ from app.store.repo import fold
 _B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_INDEX = {c: i for i, c in enumerate(_B58)}
 ERROR_MAX = 200
+HISTORY_MAX = 90           # derniers relevés renvoyés par portefeuille ; la base, elle, les garde tous
 
 
 class WalletError(ValueError):
@@ -67,7 +68,10 @@ def rename_wallet(conn: sqlite3.Connection, wallet_id: int, label: str) -> None:
         raise WalletError("portefeuille introuvable")
     old_label, cat_id = row
     conn.execute("UPDATE wallets SET label = ? WHERE id = ?", (label, wallet_id))
-    if cat_id is None:
+    if cat_id is None:           # catégorie supprimée : sans elle, « versé » reste inconnu
+        cat_id = savings_category_named(conn, label)
+        if conn.execute("SELECT 1 FROM wallets WHERE savings_category_id = ?", (cat_id,)).fetchone() is None:
+            conn.execute("UPDATE wallets SET savings_category_id = ? WHERE id = ?", (cat_id, wallet_id))
         return
     cat = conn.execute("SELECT name, parent_id FROM categories WHERE id = ?", (cat_id,)).fetchone()
     if cat is None or fold(cat[0]) != fold(old_label):
@@ -178,12 +182,12 @@ def overview(conn: sqlite3.Connection) -> dict:
         positions, total_cents, unpriced = _positions(conn, snap[0], hidden, validators) if snap else ([], None, 0)
         history = [{"taken_at": t, "total_eur": from_cents(c)} for t, c in conn.execute(
             "SELECT taken_at, total_eur_cents FROM wallet_snapshots WHERE wallet_id = ? AND status = 'ok' "
-            "ORDER BY taken_at, id", (wid,)).fetchall()]
+            "AND total_eur_cents IS NOT NULL ORDER BY taken_at DESC, id DESC LIMIT ?", (wid, HISTORY_MAX)).fetchall()]
         wallets.append({"id": wid, "provider": provider, "label": label, "address": address, "category_id": cat_id,
                         "category_name": cat_name, "net_deposited": net, "deposits": deposits,
                         "withdrawals": withdrawals, "total_eur": None if total_cents is None else from_cents(total_cents),
                         "unpriced_count": unpriced, "last_sync_at": last_sync, "last_error": last_error,
-                        "positions": positions, "history": history})
+                        "positions": positions, "history": history[::-1]})
     last_refresh = conn.execute("SELECT MAX(taken_at) FROM wallet_snapshots WHERE status = 'ok'").fetchone()[0]
     return {"total_eur": sum((x["total_eur"] for x in wallets if x["total_eur"] is not None), Decimal(0)),
             "unread_count": sum(1 for x in wallets if x["total_eur"] is None),

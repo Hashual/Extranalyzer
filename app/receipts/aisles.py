@@ -48,3 +48,13 @@ def aisle_id(conn: sqlite3.Connection, store: str, name: str) -> int:
     if row:
         return row[0]
     return conn.execute("INSERT INTO aisles(store, name) VALUES (?, ?)", (store, name)).lastrowid
+
+
+def receipt_aisles(conn: sqlite3.Connection, receipt_id: int) -> list[tuple[int]]:
+    return conn.execute("SELECT DISTINCT aisle_id FROM receipt_lines WHERE receipt_id=?", (receipt_id,)).fetchall()
+
+
+def drop_unused_aisles(conn: sqlite3.Connection, aisles: list[tuple[int]]) -> None:
+    """Supprime ceux de ces rayons que plus aucun ticket n'utilise et que l'utilisateur n'a pas rangés."""
+    conn.executemany("DELETE FROM aisles WHERE id=?1 AND family_id IS NULL "
+                     "AND NOT EXISTS (SELECT 1 FROM receipt_lines WHERE aisle_id=?1)", aisles)

@@ -2,7 +2,7 @@
 // mensuelle, transactions avec reclassement sur place). La catégorie affichée est le paramètre `id`.
 // On y crée une racine (bas de la liste) ou une sous-catégorie, on renomme et on supprime (détail).
 import { cssVar, mountChart } from "../charts.js";
-import { confirmDialog, el, emptyNote, formatMonth, hasTab, money, scopeParams, section, setFill,
+import { confirmDialog, el, emptyNote, hasTab, money, moneyRound, monthLabels, scopeParams, section, setFill,
   transactionsTable } from "../ui.js";
 
 export const id = "categories";
@@ -123,6 +123,9 @@ async function detailPanel(ctx, categoryId, meta) {
   const panel = el("div", { className: "cat-detail" });
 
   const header = el("div", { className: "cat-header" });
+  // Téléphone : la liste et le détail se remplacent ; ce lien ramène à la liste (style.css, .split.has-choice).
+  header.append(el("button", { type: "button", className: "link cat-back", text: "← Toutes les catégories",
+                               on: { click: () => ctx.navigate("categories") } }));
   if (data.parent_id !== null) {
     const parent = meta.categories.find((c) => c.id === data.parent_id);
     header.append(el("button", {
@@ -172,16 +175,16 @@ async function detailPanel(ctx, categoryId, meta) {
   return { panel, draw: () => mountChart(chartHost, {
     type: "bar",
     data: {
-      labels: data.monthly.map((m) => formatMonth(m.month)),
+      labels: monthLabels(data.monthly.map((m) => m.month)),
       datasets: [{ label: data.name, data: data.monthly.map((m) => Number(m.amount)),
                    backgroundColor: cssVar("--accent") }],
     },
     options: {
-      scales: { y: { ticks: { callback: (v) => money(v, data.kind) } } },
+      scales: { y: { ticks: { callback: (v) => moneyRound(v, data.kind) } } },
       plugins: { legend: { display: false },
                  tooltip: { callbacks: { label: (item) => money(item.raw, data.kind) } } },
     },
-  }) };
+  }, `Évolution mensuelle de ${data.name}`) };
 }
 
 /** Catégories vers lesquelles déplacer les usages d'une catégorie supprimée : même type, elle exclue. */
@@ -227,8 +230,8 @@ function manageBar(ctx, data, meta) {
       showError(`« ${data.name} » a encore ${plural(data.subcategories, "sous-catégorie")} : supprimez-les d'abord.`);
       return;
     }
-    const { transactions, rules, overrides } = data.usage;
-    if (!transactions && !rules && !overrides) {
+    const { transactions, rules, overrides, wallets = 0 } = data.usage;
+    if (!transactions && !rules && !overrides && !wallets) {
       if (!(await confirmDialog(`Supprimer la catégorie « ${data.name} » ? Aucune opération ni règle ne l'utilise.`,
                                 { confirmLabel: "Supprimer", danger: true }))) return;
       try {
@@ -240,7 +243,8 @@ function manageBar(ctx, data, meta) {
       return;
     }
     const used = [plural(transactions, "opération"), plural(rules, "règle"),
-                  plural(overrides, "reclassement manuel", "reclassements manuels")].join(", ");
+                  plural(overrides, "reclassement manuel", "reclassements manuels"),
+                  wallets ? plural(wallets, "portefeuille") : null].filter(Boolean).join(", ");
     const target = destinationSelect(meta, data);
     if (!target.options.length) {
       showError(`« ${data.name} » est utilisée (${used}) et aucune autre catégorie de type ` +
@@ -289,6 +293,8 @@ export async function render(container, ctx) {
     return;
   }
   const { panel, draw } = await detailPanel(ctx, selectedId, meta);
-  container.replaceChildren(el("div", { className: "split" }, sidebar(ctx, tree, selectedId), panel));
+  const chosen = requested !== null && selectedId === requested;
+  container.replaceChildren(el("div", { className: `split${chosen ? " has-choice" : ""}` },
+    sidebar(ctx, tree, selectedId), panel));
   draw();
 }

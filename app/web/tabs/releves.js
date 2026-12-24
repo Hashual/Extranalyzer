@@ -1,7 +1,8 @@
 // Onglet « Relevés » : relevés importés, statut de réconciliation de chaque section, conflits à trancher,
 // suppression d'un relevé et ré-analyse de tous les relevés (routes du cœur /sections/{id}/resolve,
 // DELETE /documents/{id} et /reanalyse).
-import { confirmDialog, el, emptyNote, formatDate, money, section } from "../ui.js";
+import { icon } from "../icons.js";
+import { confirmDialog, el, emptyNote, formatDate, formatMonth, maskEuros, money, section } from "../ui.js";
 
 export const id = "releves";
 export const title = "Relevés";
@@ -25,7 +26,7 @@ function account(s) {
 }
 
 function sectionNote(s) {
-  if (s.status === "error") return s.message || "écart de réconciliation";
+  if (s.status === "error") return maskEuros(s.message, "balance") || (s.gap ? `écart de ${money(s.gap, "balance")}` : "écart de réconciliation");
   if (s.status === "conflict" && !s.other_ok) {
     return "Aucune version de ce relevé n'est retenue (la précédente a été supprimée).";
   }
@@ -42,8 +43,8 @@ function conflictActions(s, ctx, error) {
       : accept
         ? `Remplacer les opérations de ${where} par cette nouvelle version ?`
         : `Garder la version déjà importée de ${where} et écarter celle-ci ?`;
-    if (!(await confirmDialog(question))) return;
-    button.disabled = true;
+    if (!(await confirmDialog(question, { confirmLabel: button.textContent }))) return;
+    replace.disabled = keep.disabled = true;
     error.textContent = "";
     try {
       const result = await ctx.api.post(`/sections/${s.id}/resolve`, { accept });
@@ -52,7 +53,7 @@ function conflictActions(s, ctx, error) {
       await ctx.refresh();
     } catch (e) {
       error.textContent = `Action impossible : ${e.message}`;
-      button.disabled = false;
+      replace.disabled = keep.disabled = false;
     }
   };
   const replace = el("button", { type: "button", className: "primary", text: s.other_ok ? "Remplacer" : "Importer" });
@@ -69,16 +70,16 @@ function sectionsTable(doc, ctx) {
   const body = el("tbody", {}, doc.sections.map((s) => {
     const error = el("p", { className: "error cell-error", attrs: { role: "alert" } });
     return el("tr", {},
-      el("td", { text: account(s) }),
+      el("td", { className: "account", text: account(s) }),
       el("td", { className: "date", text: formatDate(s.statement_date) }),
-      el("td", {}, el("span", { className: `status ${s.status}`, text: STATUS[s.status] || s.status })),
+      el("td", { className: "state" }, el("span", { className: `status ${s.status}`, text: STATUS[s.status] || s.status })),
       el("td", { className: "num", text: String(s.tx_count) }),
-      el("td", {},
+      el("td", { className: "note" },
         el("span", { text: sectionNote(s) }),
         s.status === "conflict" ? conflictActions(s, ctx, error) : null,
         error));
   }));
-  return el("div", { className: "table-wrap scroll-x" }, el("table", { className: "data-table" }, head, body));
+  return el("div", { className: "table-wrap" }, el("table", { className: "data-table statement-table" }, head, body));
 }
 
 function plural(n, one, many) {
@@ -110,7 +111,7 @@ function deleteAction(doc, ctx) {
 `
       + "Le PDF conservé est effacé. Vos reclassements manuels sont gardés : ils se ré-appliqueront "
       + "si vous réimportez ce relevé.";
-    if (!(await confirmDialog(question))) return;
+    if (!(await confirmDialog(question, { confirmLabel: "Supprimer le relevé", danger: true }))) return;
     button.disabled = true;
     error.textContent = "";
     try {
@@ -125,13 +126,23 @@ function deleteAction(doc, ctx) {
   return el("div", { className: "row-actions" }, button, error);
 }
 
+const URGENCY = ["conflict", "error", "superseded", "ok"];     // l'état d'un relevé est celui de sa section la plus urgente
+
+/** Fiche repliée d'un relevé : date, fichier, nombre d'opérations et état ; ouverte s'il demande une action. */
 function documentCard(doc, ctx) {
   const dated = doc.statement_date ? `Relevé du ${formatDate(doc.statement_date)}` : "Relevé sans date";
-  const imported = doc.imported_at ? ` · importé le ${formatDate(doc.imported_at.slice(0, 10))}` : "";
-  return section(doc.filename || `Document ${doc.id}`,
-    el("p", { className: "muted", text: dated + imported }),
+  const imported = doc.imported_at ? `Importé le ${formatDate(doc.imported_at.slice(0, 10))}` : "";
+  const count = doc.sections.reduce((n, s) => n + s.tx_count, 0);
+  const status = URGENCY.find((key) => doc.sections.some((s) => s.status === key)) || "error";
+  return el("details", { className: "card statement", open: !["ok", "superseded"].includes(status) },
+    el("summary", {},
+      el("span", { className: "statement-title" }, el("strong", { text: dated }),
+        el("span", { className: "muted small",
+          text: `${plural(count, "opération", "opérations")} · ${doc.filename || `Document ${doc.id}`}` })),
+      el("span", { className: `status ${status}`, text: doc.sections.length ? STATUS[status] : "Illisible" })),
     doc.sections.length ? sectionsTable(doc, ctx) : emptyNote("Aucune section reconnue."),
-    deleteAction(doc, ctx));
+    el("div", { className: "statement-foot" }, el("span", { className: "muted small", text: imported }),
+      deleteAction(doc, ctx)));
 }
 
 function reportsCard(reports, documents) {
@@ -142,7 +153,7 @@ function reportsCard(reports, documents) {
     if (r.error) lines.push(`${name} : ${r.error}`);
     for (const s of r.sections) {
       const status = STATUS[s.status] || s.status;
-      const gap = s.status === "error" ? ` (${s.message || `écart ${money(s.gap, "balance")}`})` : "";
+      const gap = s.status === "error" ? ` (${maskEuros(s.message, "balance") || `écart ${money(s.gap, "balance")}`})` : "";
       const orphaned = s.orphaned_overrides > 0 ? ` — ${orphanedNote(s.orphaned_overrides)}` : "";
       lines.push(`${name} — ••${s.number_tail} au ${formatDate(s.statement_date)} : ${status}${gap}${orphaned}`);
     }
@@ -156,8 +167,37 @@ function reportsCard(reports, documents) {
   return card;
 }
 
+function gapText(gap) {
+  const months = gap.missing_months;
+  const parts = [];
+  if (months.length) {
+    parts.push(months.length > 4
+      ? `${months.length} mois sans relevé, de ${formatMonth(months[0])} à ${formatMonth(months.at(-1))}.`
+      : `${months.length > 1 ? "Mois" : "Un mois"} sans relevé : ${months.map(formatMonth).join(", ")}.`);
+  }
+  if (gap.pending_dates.length) {
+    parts.push(`À trancher ou en erreur : ${gap.pending_dates.map((d) => `relevé du ${formatDate(d)}`).join(", ")}.`);
+  }
+  if (!parts.length) parts.push("Des opérations manquent entre ces deux relevés.");
+  parts.push(`Total des opérations absentes : ${money(gap.gap, "balance")}.`);
+  return parts.join(" ");
+}
+
+/** Relevés qui ne se suivent pas : chacun est juste, mais il en manque un entre les deux. */
+function gapsCard(gaps) {
+  if (!gaps.length) return null;
+  return section("Relevés manquants",
+    el("p", { className: "muted", text: "Le solde de départ d'un relevé ne correspond pas à la fin du précédent : les " +
+      "totaux de cet intervalle sont incomplets. Déposez les relevés qui manquent pour les corriger." }),
+    el("ul", { className: "plain-list" }, gaps.map((gap) => el("li", {}, el("div", {},
+      el("strong", { text: `${account(gap)}, du ${formatDate(gap.previous_date)} au ${formatDate(gap.statement_date)}` }),
+      el("div", { text: gapText(gap) }))))));
+}
+
 function toolbar(ctx) {
-  const button = el("button", { type: "button", text: "Ré-analyser tous les relevés" });
+  const upload = el("button", { type: "button", className: "primary button-icon",
+    on: { click: () => document.getElementById("upload-input").click() } }, icon("upload"), "Déposer un relevé");
+  const button = el("button", { type: "button", text: "Tout ré-analyser", title: "Relire tous les relevés conservés" });
   const status = el("p", { className: "muted", attrs: { role: "status" } });
   button.addEventListener("click", async () => {
     if (!(await confirmDialog("Relire tous les relevés conservés avec le parseur actuel ?", { confirmLabel: "Ré-analyser" }))) return;
@@ -173,11 +213,11 @@ function toolbar(ctx) {
       button.disabled = false;
     }
   });
-  return el("div", { className: "filters" }, button, status);
+  return el("div", { className: "filters" }, upload, button, status);
 }
 
 export async function render(container, ctx) {
-  const { documents } = await ctx.api.get("/tabs/releves/list");
+  const { documents, continuity_gaps: gaps } = await ctx.api.get("/tabs/releves/list");
   const reports = lastReports;
   const notice = lastNotice;
   lastReports = null;
@@ -188,7 +228,8 @@ export async function render(container, ctx) {
       notice.lines.map((text) => el("p", { text }))));
   }
   if (reports) nodes.push(reportsCard(reports, documents));
+  nodes.push(gapsCard(gaps));
   if (documents.length) nodes.push(...documents.map((d) => documentCard(d, ctx)));
   else nodes.push(emptyNote("Aucun relevé importé. Utilisez « Déposer un relevé »."));
-  container.replaceChildren(...nodes);
+  container.replaceChildren(...nodes.filter(Boolean));
 }

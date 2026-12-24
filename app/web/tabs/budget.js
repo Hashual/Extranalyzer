@@ -1,9 +1,10 @@
 // Onglet « Budget » : suivi des objectifs mensuels par catégorie (dépensé, attendu à ce jour, projection),
 // modification des objectifs (datés : « à partir de tel mois », les mois passés gardent les leurs), assistant
 // de proposition, ce qui coûte cher et conseils. Calculs côté serveur (app/analytics/budget.py).
-import { cssVar, mountChart } from "../charts.js";
-import { isMasked } from "../privacy.js";
-import { el, emptyNote, formatMonth, hasTab, money, scopeParams, section, setFill } from "../ui.js";
+import { cssVar, KIND_COLORS, mountChart } from "../charts.js";
+import { hideAll, isMasked, setKindVisible, toggleHideAll } from "../privacy.js";
+import { el, emptyNote, formatDate, formatMonth, hasTab, maskEuros, money, moneyRound, monthLabels, scopeParams, section,
+         setFill } from "../ui.js";
 
 export const id = "budget";
 export const title = "Budget";
@@ -37,6 +38,19 @@ function tile(label, value, note, tone = "") {
     note ? el("p", { className: "variation", text: note }) : null);
 }
 
+/** « à ce jour », ou « au 12/03 » quand les données s'arrêtent avant : l'attendu est calculé à leur dernier jour. */
+function asOf(data) {
+  return data.data_stale ? `au ${formatDate(data.data_until).slice(0, 5)}` : "à ce jour";
+}
+
+/** Données en retard : dit jusqu'où elles vont, et pourquoi le reste par jour n'est plus affiché. */
+function staleNote(data) {
+  if (!data.data_stale) return null;
+  return el("p", { className: "notice", attrs: { role: "status" }, text: "Données connues jusqu'au " +
+    `${formatDate(data.data_until)}\u00a0: la suite est estimée d'après vos habitudes. Déposez le dernier relevé ou ` +
+    "relancez la synchro." });
+}
+
 function tiles(data) {
   const t = data.totals;
   if (t.target === null) return null;
@@ -47,7 +61,7 @@ function tiles(data) {
   ];
   if (data.in_progress && t.expected !== null) {
     const ahead = Number(t.spent_budgeted) - Number(t.expected);
-    items.push(tile("Attendu à ce jour", money(t.expected, "expense"),
+    items.push(tile(`Attendu ${asOf(data)}`, money(t.expected, "expense"),
       ahead > 0 ? `${money(ahead, "expense")} de plus que prévu à cette date` : "Dans le rythme prévu"));
   }
   if (data.in_progress && t.projection !== null) {
@@ -62,7 +76,7 @@ function tiles(data) {
       plural(data.days_left, "jour restant", "jours restants")));
   }
   if (Number(t.spent_unbudgeted) > 0) {
-    items.push(tile("Hors budget", money(t.spent_unbudgeted, "expense"), "catégories sans objectif ou à classer"));
+    items.push(tile("Hors budget", money(t.spent_unbudgeted, "expense"), "dépenses sans objectif ou à classer"));
   }
   return el("div", { className: "tiles" }, items);
 }
@@ -73,7 +87,7 @@ function categoryLink(ctx, row) {
   return hasTab(ctx, "categories") ? () => ctx.navigate("categories", { id: String(row.id) }) : null;
 }
 
-function progress(row) {
+function progress(row, data) {
   const target = Number(row.target);
   const spent = Number(row.spent);
   const scale = Math.max(target, spent, Number(row.projection || 0), 0.01);
@@ -88,7 +102,7 @@ function progress(row) {
     track.append(ghost);
   }
   const marks = [[target, "budget-target", "Objectif"]];
-  if (row.expected !== null) marks.push([Number(row.expected), "budget-expected", "Attendu à ce jour"]);
+  if (row.expected !== null) marks.push([Number(row.expected), "budget-expected", `Attendu ${asOf(data)}`]);
   for (const [value, className, label] of marks) {
     const mark = el("span", { className, title: label });
     mark.style.setProperty("--at", pct(value / scale));
@@ -97,20 +111,21 @@ function progress(row) {
   return track;
 }
 
-function budgetRow(ctx, row) {
+function budgetRow(ctx, row, data) {
   const status = STATUS[row.status];
   const open = categoryLink(ctx, row);
   const name = open ? el("button", { type: "button", className: "link budget-name", text: row.name,
                                      on: { click: open } })
     : el("span", { className: "budget-name", text: row.name });
   const details = [`${money(row.spent, "expense")} sur ${money(row.target, "expense")}`];
-  if (row.expected !== null) details.push(`attendu à ce jour ${money(row.expected, "expense")}`);
+  if (row.partial) details.push("mois avec objectif seulement");
+  if (row.expected !== null) details.push(`attendu ${asOf(data)} ${money(row.expected, "expense")}`);
   if (row.projection !== null) details.push(`projection ${money(row.projection, "expense")}`);
   return el("li", { className: "budget-row" },
     el("div", { className: "budget-head" }, name,
       el("span", { className: "budget-pct", text: row.percent === null ? "" : PCT0.format(row.percent) }),
       el("span", { className: `status budget-status ${row.status}`, text: status.text })),
-    progress(row),
+    progress(row, data),
     el("p", { className: "muted budget-details", text: details.join(" · ") }));
 }
 
@@ -121,12 +136,12 @@ function tracking(ctx, data) {
   budgeted.sort((a, b) => order[a.status] - order[b.status] || Number(b.spent) - Number(a.spent));
   const parts = [];
   if (budgeted.length) {
-    parts.push(el("ul", { className: "budget-list" }, budgeted.map((r) => budgetRow(ctx, r))));
+    parts.push(el("ul", { className: "budget-list" }, budgeted.map((r) => budgetRow(ctx, r, data))));
     parts.push(el("p", { className: "muted budget-legend", text: data.in_progress
-      ? "Trait plein : objectif. Trait fin : attendu à ce jour d'après ton rythme habituel. Zone claire : projection."
+      ? `Trait plein : objectif. Trait fin : attendu ${asOf(data)} d'après votre rythme habituel. Zone claire : projection.`
       : "Trait plein : objectif de la période." }));
   } else {
-    parts.push(emptyNote("Aucun objectif sur cette période. Lance l'assistant ou saisis tes objectifs."));
+    parts.push(emptyNote("Aucun objectif sur cette période. Lancez l'assistant ou saisissez vos objectifs."));
   }
   if (others.length) {
     parts.push(el("h3", { className: "budget-subtitle", text: "Sans objectif" }));
@@ -146,26 +161,26 @@ function monthlyChart(host, allMonths) {
   const monthly = allMonths.slice(Math.max(start, 0));       // sans les mois vides du début
   mountChart(host, {
     data: {
-      labels: monthly.map((m) => formatMonth(m.month)),
+      labels: monthLabels(monthly.map((m) => m.month)),
       datasets: [
         { type: "bar", label: "Dépensé (catégories budgétées)", order: 2,
-          data: monthly.map((m) => Number(m.spent)), backgroundColor: cssVar("--chart-1") },
+          data: monthly.map((m) => Number(m.spent)), backgroundColor: cssVar(KIND_COLORS.expense) },
         { type: "line", label: "Objectif", order: 1, stepped: "middle",
           data: monthly.map((m) => (m.target === null ? null : Number(m.target))),
-          borderColor: cssVar("--warning"), backgroundColor: cssVar("--warning"), pointRadius: 2 },
+          borderColor: cssVar("--text"), backgroundColor: cssVar("--text"), pointRadius: 2 },
         { type: "line", label: "Toutes les dépenses", order: 0, borderDash: [4, 4], pointRadius: 0,
           data: monthly.map((m) => Number(m.spent_all)), borderColor: cssVar("--muted"),
           backgroundColor: cssVar("--muted") },
       ],
     },
     options: {
-      scales: { y: { beginAtZero: true, ticks: { callback: (v) => money(v, "expense") } } },
+      scales: { y: { beginAtZero: true, ticks: { callback: (v) => moneyRound(v, "expense") } } },
       plugins: {
         legend: { position: "bottom" },
         tooltip: { callbacks: { label: (item) => `${item.dataset.label} : ${money(item.raw, "expense")}` } },
       },
     },
-  });
+  }, "Objectif et dépenses, mois par mois");
 }
 
 // --- Modification des objectifs ------------------------------------------------------------------
@@ -183,47 +198,81 @@ function changesList(changes) {
       el("td", { className: "muted", text: c.changed_at ? c.changed_at.slice(0, 10).split("-").reverse().join("/") : "" }))))));
 }
 
+/** Montants masqués : les champs du formulaire les montreraient ; proposer d'abord de les réafficher. */
+function maskedNotice() {
+  return section("Modifier les objectifs",
+    el("p", { text: "Les montants sont masqués : réaffichez-les pour modifier vos objectifs." }),
+    el("button", { type: "button", className: "primary", text: "Afficher les montants",
+                   on: { click: () => (hideAll() ? toggleHideAll() : setKindVisible("expense", true)) } }));
+}
+
 /**
  * Formulaire de modification : un champ par catégorie, pré-rempli avec l'objectif du mois choisi (ou avec
  * `proposal` venant de l'assistant). `averages` : {id: moyenne mensuelle habituelle} pour repère.
  */
 async function editor(ctx, slot, rerender, { proposal = null, averages = {} } = {}) {
+  if (isMasked("expense")) {
+    slot.replaceChildren(maskedNotice());
+    return;
+  }
   const data = await ctx.api.get("/tabs/budget/targets");
   const month = el("input", { type: "month", value: data.current_month, required: true,
                               attrs: { "aria-label": "Appliquer à partir du mois" } });
   const inputs = new Map();
+  const typed = new Map();       // valeurs saisies ici (ou proposées par l'assistant) : elles suivent d'un mois à l'autre
+  for (const [cid, value] of Object.entries(proposal || {})) typed.set(Number(cid), inputValue(value));
   const body = el("tbody");
   const fill = (categories) => {
     body.replaceChildren(...categories.map((c) => {
-      const value = proposal && c.id in proposal ? proposal[c.id] : c.amount;
-      const input = el("input", { type: "text", inputMode: "decimal", value: inputValue(value), placeholder: "—",
-                                  attrs: { "aria-label": `Objectif mensuel de ${c.name}` } });
+      const input = el("input", { type: "text", inputMode: "decimal", placeholder: "—",
+                                  value: typed.has(c.id) ? typed.get(c.id) : inputValue(c.amount),
+                                  attrs: { "aria-label": `Objectif mensuel de ${c.name}` },
+                                  on: { input: (event) => typed.set(c.id, event.target.value) } });
       inputs.set(c.id, input);
       return el("tr", {},
-        el("td", { text: c.name }),
-        el("td", { className: "num muted",
+        el("td", { className: "name", text: c.name }),
+        el("td", { className: `num muted${c.amount === null ? " empty" : ""}`, attrs: { "data-label": "Actuel" },
                    text: c.amount === null ? "—" : `${money(c.amount, "expense")} depuis ${formatMonth(c.since)}` }),
-        el("td", { className: "num muted",
+        el("td", { className: `num muted${Number(averages[c.id] || 0) > 0 ? "" : " empty"}`,
+                   attrs: { "data-label": "Moyenne" },
                    text: Number(averages[c.id] || 0) > 0 ? money(averages[c.id], "expense") : "—" }),
-        el("td", { className: "num" }, input, el("span", { className: "muted", text: " €" })));
+        el("td", { className: "num field" }, input, el("span", { className: "muted", text: " €" })));
     }));
   };
   fill(data.categories);
-  month.addEventListener("change", async () => {
-    if (!month.value) return;
-    const current = await ctx.api.get("/tabs/budget/targets", { month: month.value });
-    proposal = Object.fromEntries([...inputs].map(([cid, input]) => [cid, input.value]));
-    fill(current.categories.map((c) => ({ ...c })));
-    for (const [cid, input] of inputs) input.value = proposal[cid];
-  });
   const error = el("p", { className: "error", attrs: { role: "alert" } });
   const save = el("button", { type: "submit", className: "primary", text: "Enregistrer" });
+  // Autre mois : les champs reprennent les objectifs de ce mois-là, sauf ceux qui viennent d'être saisis. Garder tous
+  // les champs écraserait en silence les changements déjà prévus pour les autres catégories.
+  let shownMonth = month.value;
+  month.addEventListener("change", async () => {
+    const asked = month.value;
+    if (!asked) return;
+    if (asked === shownMonth) {                     // retour au mois affiché : la réponse en route sera ignorée
+      save.disabled = false;
+      error.textContent = "";
+      return;
+    }
+    save.disabled = true;
+    error.textContent = "";
+    try {
+      const current = await ctx.api.get("/tabs/budget/targets", { month: asked });
+      if (month.value !== asked) return;            // un autre mois a été choisi entre-temps
+      fill(current.categories);
+      shownMonth = asked;
+    } catch (err) {
+      if (month.value !== asked) return;
+      month.value = shownMonth;
+      error.textContent = `Objectifs de ce mois illisibles : ${err.message}`;
+    }
+    save.disabled = false;
+  });
   const form = el("form", {},
     el("p", { className: "row-actions" }, el("label", { className: "check" }, "Appliquer à partir de ", month)),
     el("p", { className: "muted", text: "Les mois précédents gardent leurs objectifs ; un montant modifié vaut pour ce " +
-      "mois et tous les suivants (il remplace les changements déjà prévus après). Laisse un champ vide pour ne pas " +
+      "mois et tous les suivants (il remplace les changements déjà prévus après). Laissez un champ vide pour ne pas " +
       "fixer d'objectif." }),
-    el("div", { className: "scroll-x" }, el("table", { className: "data-table budget-edit" },
+    el("div", { className: "table-wrap" }, el("table", { className: "data-table budget-edit" },
       el("thead", {}, el("tr", {}, ["Catégorie", "Objectif actuel", "Moyenne habituelle", "Objectif mensuel"].map((h, i) =>
         el("th", { scope: "col", className: i ? "num" : "", text: h })))),
       body)),
@@ -263,7 +312,10 @@ async function assistant(ctx, slot, rerender) {
       el("button", { type: "button", text: "Fermer", on: { click: () => slot.replaceChildren() } })));
     return;
   }
-  const income = el("input", { type: "text", inputMode: "decimal", value: inputValue(first.income_average),
+  // Revenus masqués : le champ reste vide et la moyenne sert de valeur par défaut, sans être montrée.
+  const income = el("input", { type: "text", inputMode: "decimal",
+                               value: isMasked("income") ? "" : inputValue(first.income_average),
+                               placeholder: isMasked("income") ? "revenu moyen (masqué)" : "",
                                attrs: { "aria-label": "Revenu mensuel" } });
   const savings = el("input", { type: "text", inputMode: "decimal", value: "10",
                                 attrs: { "aria-label": "Épargne visée" } });
@@ -275,7 +327,7 @@ async function assistant(ctx, slot, rerender) {
   const error = el("p", { className: "error", attrs: { role: "alert" } });
   const months = first.history_months;
   const form = el("form", { className: "budget-quiz" },
-    el("p", { className: "muted", text: `D'après tes dépenses de ${formatMonth(months[0])} à ${formatMonth(months.at(-1))}` +
+    el("p", { className: "muted", text: `D'après vos dépenses de ${formatMonth(months[0])} à ${formatMonth(months.at(-1))}` +
       ` (${plural(months.length, "mois", "mois")}). Les postes stables d'un mois sur l'autre (loyer, factures…) gardent leur montant ;` +
       " les postes variables baissent selon l'effort choisi." }),
     el("label", {}, el("span", { text: "Revenu mensuel (€)" }), income),
@@ -296,7 +348,7 @@ async function assistant(ctx, slot, rerender) {
     }
     if (Number(s.unclassified_average) > 0) {
       notes.push(el("p", { className: "muted", text: `${money(s.unclassified_average, "expense")} par mois en moyenne ` +
-        "restent à classer et ne sont pas budgétés : classe-les pour une proposition plus juste." }));
+        "restent à classer et ne sont pas budgétés : classez-les pour une proposition plus juste." }));
     }
     result.replaceChildren(
       el("div", { className: "tiles" },
@@ -315,16 +367,18 @@ async function assistant(ctx, slot, rerender) {
           el("td", { className: "num", text: c.suggested === null ? "—" : money(c.suggested, "expense") })))))),
       el("div", { className: "actions" }, el("button", { type: "button", className: "primary",
         text: "Utiliser ces montants…",
-        on: { click: () => editor(ctx, slot, rerender, { proposal, averages }) } })));
+        on: { click: () => editor(ctx, slot, rerender, { proposal, averages }).catch((e) => {
+          error.textContent = `Objectifs indisponibles : ${e.message}`;
+        }) } })));
   };
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     error.textContent = "";
-    const revenue = Number(income.value.replace(",", ".").replace(/\s/g, ""));
+    const revenue = Number(income.value.replace(",", ".").replace(/\s/g, "") || first.income_average || 0);
     const target = Number(savings.value.replace(",", ".").replace(/\s/g, "") || 0);
     if (!Number.isFinite(revenue) || !Number.isFinite(target) || revenue < 0 || target < 0) {
-      error.textContent = "Saisis des montants positifs, par exemple 2100 ou 2100,50.";
+      error.textContent = "Saisissez des montants positifs, par exemple 2100 ou 2100,50.";
       return;
     }
     const savingsEur = unit.value === "pct" ? (revenue * target) / 100 : target;
@@ -366,7 +420,7 @@ function insightsBlock(data) {
     ? el("ul", { className: "plain-list budget-tips" }, data.tips.map((t) => {
       const [label, tone] = TIP_LEVELS[t.level] || TIP_LEVELS.info;
       return el("li", {}, el("span", { className: `tag ${tone}`.trim(), text: label }),
-        el("span", { className: "label", text: isMasked("expense") ? maskEuros(t.text) : t.text }));
+        el("span", { className: "label", text: maskEuros(t.text, "expense") }));
     }))
     : emptyNote("Rien à signaler sur cette période.");
   return [
@@ -375,11 +429,6 @@ function insightsBlock(data) {
       section("Dépenses récurrentes (abonnements, loyer…)", ...subscriptions)),
     section("Conseils", tips),
   ];
-}
-
-/** Conseils en mode discret : les montants en euros du texte sont masqués comme ailleurs. */
-function maskEuros(text) {
-  return text.replace(/-?\d[\d\s ]*(?:[.,]\d+)?\s?€/g, "****** €");
 }
 
 export async function render(container, ctx) {
@@ -409,8 +458,9 @@ export async function render(container, ctx) {
   const chartHost = el("div", { className: "chart chart-wide" });
   const hasHistory = data.monthly.some((m) => m.target !== null);
   container.replaceChildren(...[
-    tiles(data) || el("p", { className: "placeholder", text: "Fixe un montant mensuel par catégorie de dépense " +
-      "pour suivre ton budget : saisis-le toi-même ou laisse l'assistant le proposer d'après tes dépenses." }),
+    staleNote(data),
+    tiles(data) || el("p", { className: "placeholder", text: "Fixez un montant mensuel par catégorie de dépense " +
+      "pour suivre votre budget : saisissez-le vous-même ou laissez l'assistant le proposer d'après vos dépenses." }),
     actions,
     slot,
     section("Suivi par catégorie", ...tracking(ctx, data)),

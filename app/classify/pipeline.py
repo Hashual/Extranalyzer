@@ -1,4 +1,5 @@
-"""Chaîne de classement unique : règles → appariement des virements → modèle → synchronisation des miroirs.
+"""Chaîne de classement unique : paires fausses défaites → règles → appariement des virements → modèle →
+synchronisation des miroirs.
 
 Tout classement autre que `manual` est un état dérivé, recalculé sur toutes les lignes à chaque passage.
 Ne valide pas : l'appelant possède la transaction.
@@ -7,7 +8,7 @@ import sqlite3
 
 from app.classify.model import Example, Prediction, build_index, predict, prediction_key
 from app.classify.rules import apply_rules, sync_mirrors
-from app.classify.transfers import classify_paired_sources, pair_internal_transfers
+from app.classify.transfers import classify_paired_sources, pair_internal_transfers, undo_invalid_pairs
 from app.config import auto_threshold
 
 # Les lignes `pair` ne sont pas des exemples : les virements internes sont déjà traités par l'appariement et
@@ -65,7 +66,9 @@ def reclassify(conn: sqlite3.Connection, threshold: float | None = None) -> dict
         threshold = auto_threshold()
     elif not 0 < threshold <= 1:
         raise ValueError(f"seuil hors de ]0, 1] : {threshold!r}")
+    undo_invalid_pairs(conn)
     apply_rules(conn)
+    undo_invalid_pairs(conn)            # prélèvement qui n'est plus classé en épargne : sa règle a changé ou disparu
     pair_internal_transfers(conn)
     classify_paired_sources(conn)
     model, suggested, unclassified = _apply_model(conn, threshold)

@@ -91,9 +91,9 @@ def test_invalid_periods_are_rejected(env, path):
 
 
 def test_tabs_are_registered_in_order(env):
-    assert [t["id"] for t in env[0].get("/api/tabs").json()] == ["overview", "budget", "categories", "courses",
-                                                                 "transactions", "epargne", "a_classer", "releves",
-                                                                 "banque", "regles"]
+    assert [t["id"] for t in env[0].get("/api/tabs").json()] == [
+        "overview", "analyses", "budget", "abonnements", "bilan", "categories", "courses", "transactions", "epargne",
+        "a_classer", "releves", "banque", "regles"]
 
 
 # --- Vue d'ensemble ----------------------------------------------------------------------------
@@ -116,6 +116,31 @@ def test_overview_summary_totals(env):
     assert s["recurring"] == []
 
 
+def test_overview_trend_covers_a_year_but_not_before_the_data(env):
+    client, conn, cat, _ = env
+    s = get(client, "/overview/summary", **JAN)
+    assert [m["month"] for m in s["trend"]] == ["2024-12", "2025-01"]      # premières données : décembre 2024
+    assert s["data_from"] == "2024-12-08"
+    assert s["trend"][1]["expenses"] == s["totals"]["expenses"]
+    conn.execute("INSERT INTO transactions(account_id, tx_key, op_date, label, label_norm, amount_cents, category_id) "
+                 "VALUES (1, 'vieux', '2023-06-15', 'VIEUX', 'vieux', -99900, ?)", (cat["Loisirs"],))
+    conn.commit()
+    s = get(client, "/overview/summary", **JAN)
+    assert [s["trend"][0]["month"], s["trend"][-1]["month"], len(s["trend"])] == ["2024-02", "2025-01", 12]
+    # Rang des catégories sur toutes les données, quelle que soit la période affichée.
+    assert s["category_rank"] == ["Loisirs", "Courses", "Transport"]
+    long = get(client, "/overview/summary", start="2023-06-01", end="2025-01-31")
+    assert len(long["trend"]) == 20 and long["trend"] == long["monthly"]
+
+
+def test_overview_of_an_empty_database(env):
+    client, conn, _, _ = env
+    conn.execute("DELETE FROM transactions")
+    conn.commit()
+    s = get(client, "/overview/summary", **JAN)
+    assert (s["data_from"], s["trend"], s["category_rank"]) == (None, [], [])
+
+
 def test_overview_recurring_over_three_months(env):
     client, conn, cat, _ = env
     for i, (day, cents) in enumerate([("2024-11-03", -1999), ("2024-12-03", -1999), ("2025-01-03", -2049)]):
@@ -124,7 +149,8 @@ def test_overview_recurring_over_three_months(env):
     conn.commit()
     s = get(client, "/overview/summary", start="2024-11-01", end="2025-01-31")
     assert s["recurring"] == [{"label_norm": "prlv abo theta", "avg_amount": "20.16",
-                               "months": ["2024-11", "2024-12", "2025-01"]}]
+                               "months": ["2024-11", "2024-12", "2025-01"],
+                               "current_amount": "20.49", "last_month": "2025-01"}]
 
 
 def test_overview_with_comparison_and_accounts(env):
@@ -278,7 +304,7 @@ def test_detail_reports_usage(env):
                  (cat["Transport/Train"],))
     conn.commit()
     d = get(client, f"/categories/{cat['Transport/Train']}", **JAN)
-    assert d["subcategories"] == 0 and d["usage"] == {"transactions": 1, "rules": 1, "overrides": 0}
+    assert d["subcategories"] == 0 and d["usage"] == {"transactions": 1, "rules": 1, "overrides": 0, "wallets": 0}
     assert get(client, f"/categories/{cat['Transport']}", **JAN)["subcategories"] == 4
 
 
@@ -315,7 +341,7 @@ def test_delete_moves_transactions_rules_and_overrides(env):
     r = client.delete(f"/api/tabs/categories/{cat['Transport/Train']}", params={"move_to": cat["Transport"]},
                       headers=H)
     assert r.status_code == 200, r.text
-    assert r.json() == {"moved": {"transactions": 1, "rules": 1, "overrides": 1}}
+    assert r.json() == {"moved": {"transactions": 1, "rules": 1, "overrides": 1, "wallets": 0}}
     assert conn.execute("SELECT 1 FROM categories WHERE id = ?", (cat["Transport/Train"],)).fetchone() is None
     assert conn.execute("SELECT category_id, manual, classified_by FROM transactions WHERE id = ?",
                         (ids["train"],)).fetchone() == (cat["Transport"], 1, "manual")
@@ -344,7 +370,8 @@ def test_delete_unused_category_forgets_its_suggestions(env):
                  "WHERE id = ?", (cat["Loisirs"], ids["unknown"]))
     conn.commit()
     r = client.delete(f"/api/tabs/categories/{cat['Loisirs']}", headers=H)
-    assert r.status_code == 200 and r.json()["moved"] == {"transactions": 0, "rules": 0, "overrides": 0}
+    assert r.status_code == 200
+    assert r.json()["moved"] == {"transactions": 0, "rules": 0, "overrides": 0, "wallets": 0}
     assert "Loisirs" not in _meta_names(client)
     assert conn.execute("SELECT suggested_category_id FROM transactions WHERE id = ?",
                         (ids["unknown"],)).fetchone() != (cat["Loisirs"],)
@@ -441,7 +468,8 @@ def test_transactions_pagination(env):
     p2 = get(client, "/transactions/list", **JAN, page=2)
     assert p1["total"] == 61 and p1["pages"] == 2 and len(p1["items"]) == 50
     assert len(p2["items"]) == 11 and p2["page"] == 2
-    assert get(client, "/transactions/list", **JAN, page=5)["items"] == []
+    beyond = get(client, "/transactions/list", **JAN, page=5)         # liste raccourcie depuis : dernière page
+    assert (beyond["page"], beyond["items"]) == (2, p2["items"])
 
 
 def test_manual_reclassification_updates_summary_and_creates_override(env):
@@ -1147,3 +1175,62 @@ def test_epargne_crypto_group_route(env):
     assert client.post(f"{base}/merge", json={"source": "mA", "target": "mB", "name": " "},
                        headers=H).status_code == 422
     assert client.post(f"{base}/merge", json={"source": "mA", "target": "mB", "name": "B"}).status_code == 403
+
+
+def test_transactions_totals_cover_the_whole_filtered_list(env):
+    client, _, cat, _ = env
+    page = get(client, "/transactions/list", **JAN)
+    assert (page["debits"], page["credits"]) == ("-555.00", "2057.00")
+    transport = get(client, "/transactions/list", **JAN, category=cat["Transport"])
+    assert (transport["total"], transport["debits"], transport["credits"]) == (3, "-110.00", "0.00")
+    empty = get(client, "/transactions/list", **JAN, q="introuvable")
+    assert (empty["total"], empty["debits"], empty["credits"]) == (0, "0.00", "0.00")
+
+
+def test_transactions_totals_name_the_kinds_they_mix(env):
+    """L'interface masque une somme dès que l'une de ses natures l'est : l'épargne n'y passe pas pour une dépense."""
+    client, _, cat, _ = env
+
+    def kinds(**params):
+        page = get(client, "/transactions/list", **JAN, **params)
+        return page["debit_kinds"], page["credit_kinds"]
+    assert kinds() == (["expense", "savings"], ["income", "savings"])
+    assert kinds(category=cat["Épargne/Livret Bleu"]) == (["savings"], ["savings"])
+    assert kinds(category="none") == (["expense"], ["income"])         # à classer : selon le signe, comme les lignes
+    assert kinds(q="introuvable") == ([], [])
+
+
+def test_transactions_search_by_amount_and_without_accents(env):
+    client, conn, _, ids = env
+    found = lambda q: {i["id"] for i in get(client, "/transactions/list", **JAN, q=q)["items"]}
+    assert found("120") == found("120,00") == found("-120.00 €") == {ids["courses"]}
+    assert found("120,01") == set()
+    conn.execute("UPDATE transactions SET label = 'CB ÉPICERIE BETA 60' WHERE id = ?", (ids["train"],))
+    conn.commit()
+    assert found("epicerie") == found("épicerie") == {ids["train"]}
+    assert found("60") == {ids["fuel"], ids["train"]}                     # montant ou libellé
+    assert client.get("/api/tabs/transactions/list", params={**JAN, "q": "x" * 201}).status_code == 422
+
+
+def test_transactions_csv_export(env):
+    client, conn, cat, ids = env
+    conn.execute("UPDATE transactions SET label = '=HYPERLINK(\"x\";1)' WHERE id = ?", (ids["fuel"],))
+    conn.commit()
+    r = client.get("/api/tabs/transactions/export.csv", params={**JAN, "category": cat["Transport"], "sort": "date_asc"})
+    assert r.status_code == 200 and r.headers["content-type"] == "text/csv; charset=utf-8"
+    assert r.headers["content-disposition"] == 'attachment; filename="extranalyzer_2025-01-01_2025-01-31.csv"'
+    text = r.content.decode("utf-8-sig")
+    assert r.content.startswith(b"\xef\xbb\xbf")
+    lines = text.splitlines()
+    assert lines[0] == "Date;Libellé;Montant;Compte;Catégorie;Sous-catégorie;Classement"
+    # Un libellé qui ressemble à une formule est neutralisé ; les montants restent des nombres.
+    assert lines[1].startswith('2025-01-10;"\'=HYPERLINK(""x"";1)";-60,00;Courant fictif ••')
+    assert lines[2].endswith(";-40,00;Courant fictif ••A1;Transport;Train;manuel")
+    assert lines[3].endswith(";-10,00;Courant fictif ••A1;Transport;;manuel")
+    assert len(lines) == 4
+
+
+def test_transactions_csv_export_needs_a_session(env):
+    client = env[0]
+    client.cookies.clear()
+    assert client.get("/api/tabs/transactions/export.csv", params=JAN).status_code == 401

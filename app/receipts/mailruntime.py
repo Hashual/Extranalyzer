@@ -3,7 +3,8 @@
 Source des identifiants : 'server' (variables d'environnement, prioritaires), 'app' (fichier `gmail.json` du
 volume de données, droits 600, écrit seulement après un test de connexion réussi) ou None (relève désactivée).
 La relève démarre, change ou s'arrête sans redémarrage ; un verrou de passage commun à toutes les relèves
-successives garantit qu'aucun passage ne chevauche un autre, même pendant une reconnexion.
+successives garantit qu'aucun passage ne chevauche un autre, même pendant une reconnexion. Une relève arrêtée
+n'écrit plus rien, même si son passage n'est pas tout à fait fini.
 
 Le mot de passe d'application n'est jamais renvoyé, journalisé ni laissé dans un fichier temporaire.
 """
@@ -12,6 +13,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import ssl
 import threading
 from collections.abc import Callable
@@ -27,7 +29,7 @@ MakeSyncer = Callable[[MailSettings, "threading.Lock"], MailSyncThread]
 
 EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 MAX_PASSWORD_LEN = 128
-JOIN_TIMEOUT_S = 10.0       # au-delà, l'ancien fil finit seul son passage (le verrou commun empêche tout chevauchement)
+JOIN_TIMEOUT_S = 10.0       # au-delà (réseau lent, PDF en cours de lecture), l'ancien fil finit seul, sans rien écrire
 
 
 class MailNotConfigured(RuntimeError):
@@ -165,11 +167,19 @@ class MailRuntime:
     def _settings(self, user: str, app_password: str) -> MailSettings:
         return MailSettings(user=user, app_password=app_password, labels=self._labels, interval_min=self._interval)
 
-    def _activate(self, settings: MailSettings | None, source: str | None) -> None:
+    def _activate(self, settings: MailSettings | None, source: str | None, new_mailbox: bool = False) -> None:
         """Remplace la relève courante (arrêtée et attendue avant d'en démarrer une autre)."""
+        old = self.syncer
+        if old is not None:
+            old.stop()          # même sans fil de fond : un passage « Relever maintenant » peut être en cours
         self._stop_thread()
         self.settings, self.source = settings, source
         self.syncer = self._make(settings, self._pass_lock) if settings is not None else None
+        if new_mailbox and (syncer := self.syncer or old) is not None:
+            try:
+                syncer.reset_state()
+            except sqlite3.Error as exc:        # ne doit pas empêcher de déconnecter
+                log.warning("état de la relève conservé (%s)", type(exc).__name__)
         if self.syncer is not None and self._run_threads:
             self.syncer.start()
             self.thread = self.syncer
@@ -210,8 +220,9 @@ class MailRuntime:
         with self._config_lock:
             if self.source == "server":
                 raise MailManagedByServer("la relève Gmail est gérée par la configuration du serveur")
+            same = self.settings is not None and self.settings.user.casefold() == address.casefold()
             _write_file(self._file, address, password)
-            self._activate(self._settings(address, password), "app")
+            self._activate(self._settings(address, password), "app", new_mailbox=not same)
         log.info("identifiants Gmail enregistrés depuis l'interface")
 
     def disconnect(self) -> None:
@@ -219,7 +230,7 @@ class MailRuntime:
         with self._config_lock:
             if self.source == "server":
                 raise MailManagedByServer("la relève Gmail est gérée par la configuration du serveur")
-            self._activate(None, None)
+            self._activate(None, None, new_mailbox=True)
             self._file.unlink(missing_ok=True)
         log.info("identifiants Gmail supprimés depuis l'interface")
 

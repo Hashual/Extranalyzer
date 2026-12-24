@@ -197,3 +197,56 @@ def test_label_follows_category_name_rules(conn):
     for bad in ("Mon" + chr(0) + "Ledger", "a" + chr(0x200b) + "b", "x" * 61, "   "):
         with pytest.raises(w.WalletError):
             w.rename_wallet(conn, wid, bad)
+
+
+# --- conservation des relevés ----------------------------------------------------------------------------------
+
+def _at(day, hour):
+    return f"2026-01-{day:02d}T{hour:02d}:00:00+00:00"
+
+
+def test_every_reading_is_kept(conn):
+    """Aucun relevé n'est supprimé, même si les courbes ne lisent que le dernier de chaque jour."""
+    from datetime import date
+
+    from app.analytics.holdings import wallet_value
+    wid = w.add_wallet(conn, "A", ADDR, "t")
+    w.record_error(conn, wid, "2025-11-30T08:00:00+00:00", "vieille panne")
+    taken = [_at(day, hour) for day in (2, 3, 4) for hour in (8, 12, 20)]
+    for i, at in enumerate(taken):
+        w.record_reading(conn, wid, at, _reading(1000 + i))
+    kept = conn.execute("SELECT taken_at, (SELECT COUNT(*) FROM wallet_positions p WHERE p.snapshot_id = s.id) "
+                        "FROM wallet_snapshots s WHERE wallet_id = ? ORDER BY taken_at", (wid,)).fetchall()
+    assert kept == [("2025-11-30T08:00:00+00:00", 0)] + [(at, len(_reading(0).positions)) for at in taken]
+    last_of_day = [_reading(1000 + i).total_eur_cents for i in (2, 5, 8)]
+    assert [wallet_value(conn, wid, date(2026, 1, d)) for d in (1, 2, 3, 4)] == [None, *last_of_day]
+
+
+def test_history_is_bounded(conn):
+    """Tous les relevés de plusieurs années n'ont rien à faire dans la réponse de l'onglet Connexions."""
+    wid = w.add_wallet(conn, "A", ADDR, "t")
+    conn.executemany("INSERT INTO wallet_snapshots(wallet_id, taken_at, status, total_eur_cents) "
+                     "VALUES (?, ?, 'ok', ?)",
+                     [(wid, f"2025-{m:02d}-{d:02d}T08:00:00+00:00", m * 100 + d) for m in range(1, 13)
+                      for d in range(1, 29)])
+    history = w.overview(conn)["wallets"][0]["history"]
+    assert len(history) == w.HISTORY_MAX
+    assert history[-1] == {"taken_at": "2025-12-28T08:00:00+00:00", "total_eur": Decimal("12.28")}
+    assert [h["taken_at"] for h in history] == sorted(h["taken_at"] for h in history)
+
+
+def test_rename_gives_a_category_back_to_a_detached_wallet(conn):
+    """Catégorie supprimée avant que la suppression ne déplace le lien : « versé » restait inconnu pour toujours."""
+    wid = w.add_wallet(conn, "Principal", ADDR, "t")
+    conn.execute("DELETE FROM categories WHERE id = (SELECT savings_category_id FROM wallets)")
+    assert conn.execute("SELECT savings_category_id FROM wallets").fetchone()[0] is None
+    w.rename_wallet(conn, wid, "Ledger")
+    assert _cat_name(conn, conn.execute("SELECT savings_category_id FROM wallets").fetchone()[0]) == "Ledger"
+
+
+def test_rename_never_shares_the_category_of_another_wallet(conn):
+    w.add_wallet(conn, "Un", ADDR, "t")
+    wid = w.add_wallet(conn, "Deux", ADDR2, "t")
+    conn.execute("UPDATE wallets SET savings_category_id = NULL WHERE id = ?", (wid,))
+    w.rename_wallet(conn, wid, "Un")                     # chaque versement serait compté deux fois
+    assert conn.execute("SELECT savings_category_id FROM wallets WHERE id = ?", (wid,)).fetchone()[0] is None

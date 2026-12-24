@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from app.receipts.model import ParsedReceipt, Payment, ReceiptLine, ReceiptParseError
-from app.receipts.service import ingest_file, reread, write_parsed
+from app.receipts.service import delete_receipt, ingest_file, reread, write_parsed
 from app.store.db import connect
 
 SLIP = "Ticket de CB_01012025-101010.pdf"
@@ -156,3 +156,25 @@ def test_database_error_during_write_propagates(conn, tmp_path, monkeypatch):
     monkeypatch.setattr(service, "write_parsed", boom)
     with pytest.raises(sqlite3.OperationalError):
         ingest_file(conn, pdf("r"), RECEIPT, tmp_path, [FakeParser()], origin="upload")
+
+
+def test_aisles_of_a_deleted_or_read_again_receipt(conn, tmp_path):
+    """Un rayon inconnu ne survit pas au ticket qui l'a créé, sauf s'il sert ailleurs ou si l'utilisateur l'a rangé."""
+    def parsed(*aisles):
+        return ParsedReceipt("Magasin fictif", datetime(2025, 1, 1), 100 * len(aisles),
+                             [ReceiptLine(aisle, "Article", 1, 100, 100, "item") for aisle in aisles],
+                             [Payment("card", 100 * len(aisles))])
+    first, second = (ingest_file(conn, pdf(tag), f"Ticket 0{n}012025-101010.pdf", tmp_path, [], origin="imap",
+                                 store="superu").receipt_id for n, tag in enumerate("ab", 1))
+    before = {name for name, in conn.execute("SELECT name FROM aisles")}
+    write_parsed(conn, first, parsed("Rayon seul", "Rayon commun", "Rayon range"))
+    write_parsed(conn, second, parsed("Rayon commun", "Ancien nom"))
+    family = conn.execute("INSERT INTO aisle_families(name, position) VALUES ('Famille fictive', 99)").lastrowid
+    conn.execute("UPDATE aisles SET family_id=? WHERE name='RAYON RANGE'", (family,))
+
+    def created():
+        return {name for name, in conn.execute("SELECT name FROM aisles")} - before
+    delete_receipt(conn, first)
+    assert created() == {"RAYON COMMUN", "ANCIEN NOM", "RAYON RANGE"}
+    write_parsed(conn, second, parsed("Rayon commun", "Nouveau nom"))
+    assert created() == {"RAYON COMMUN", "NOUVEAU NOM", "RAYON RANGE"}

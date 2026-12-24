@@ -4,7 +4,7 @@ import pytest
 
 from app.analytics import holdings as h
 from app.analytics.periods import Period
-from app.classify.savings_target import savings_category_for_account
+from app.classify.savings_target import savings_category_for_account, savings_category_named
 from app.store.db import connect
 
 
@@ -177,7 +177,6 @@ def test_wallet_without_category_has_unknown_deposit(conn):
 
 
 def test_unread_wallet_with_known_deposit_is_excluded_from_comparison(conn):
-    from app.classify.savings_target import savings_category_named
     cat1, cat2 = savings_category_named(conn, "Crypto 1"), savings_category_named(conn, "Crypto 2")
     other = _account(conn, label="COURANT", kind="checking")
     for cat, cents in ((cat1, -1_000), (cat2, -5_000)):
@@ -239,6 +238,19 @@ def test_dashboard_current_value_excludes_hidden_mints(conn):
     assert next(p for p in d["places"] if p["kind"] == "wallet")["value"] == 40_000
     assert [p["value"] for p in d["allocation"]["by_place"]] == [40_000]
     assert sum(p["value"] for p in d["allocation"]["by_asset"]) == d["crypto"]["value"]
+
+
+def test_series_excludes_hidden_mints_like_the_current_value(conn):
+    """Un jeton masqué quitte toute la courbe : sinon elle finirait au-dessus de la valeur affichée, puis chuterait."""
+    w = _wallet(conn)
+    for day, token in (("01", 50_000), ("03", 60_000)):
+        s = _snap(conn, w, f"2026-02-{day}T08:00:00+00:00", 100_000 + token)
+        _pos(conn, s, "sol", 100_000)
+        _pos(conn, s, "token", token, mint="hid", symbol="HID")
+    days = date(2026, 2, 1), date(2026, 2, 4)
+    assert [p["crypto"] for p in h.series(conn, *days)] == [150_000, 150_000, 160_000, 160_000]
+    conn.execute("INSERT INTO hidden_mints(mint) VALUES ('hid')")
+    assert [p["crypto"] for p in h.series(conn, *days)] == [100_000] * 4
 
 
 def test_dashboard_value_matches_overview_when_mint_hidden_before_snapshot(conn):
@@ -393,6 +405,45 @@ def test_paired_transfers_are_not_counted_twice(conn):
     leg = _tx(conn, a, "2026-11-05", 20_000)                      # jambe côté livret (relevé ultérieur non encore…)
     _checking_transfer(conn, cc, "2026-11-05", -20_000, cat, mirror_of=leg)
     assert h.savings_balance(conn, a, date(2026, 11, 10)) == 120_000
+
+
+@pytest.mark.parametrize("first, second", [("LIVRET BLEU", "LIVRET BLEU"),
+                                           ("LIVRET BLEU M A", "LIVRET BLEU MME B")])
+def test_a_transfer_is_not_added_to_two_livrets_sharing_a_category(conn, first, second):
+    """Rien ne dit auquel des deux va le virement : chacun s'en tient à son relevé jusqu'au suivant."""
+    savings_category_for_account(conn, _account(conn, "LIVRET BLEU", "checking"))      # « Épargne / Livret Bleu »
+    a, b = _account(conn, first), _account(conn, second)
+    cat = savings_category_for_account(conn, a)
+    assert cat == savings_category_for_account(conn, b)
+    cc = _account(conn, "C/C EUROCOMPTE", "checking")
+    for account in (a, b):
+        _statement(conn, account, "2026-10-31", 100_000)
+    _checking_transfer(conn, cc, "2026-11-05", -30_000, cat)
+    d = h.dashboard(conn, Period(date(2026, 11, 1), date(2026, 11, 30)), date(2026, 11, 20))
+    assert (d["savings"]["value"], d["total"]["change"]) == (200_000, 0)
+    assert {(p["balance_source"], p["balance_as_of"]) for p in d["places"]} == {("statement", date(2026, 10, 31))}
+    # Le second est désormais synchronisé : ses virements sont appariés, celui-ci va donc au premier.
+    _bank_balance(conn, b, "2026-11-10", 100_000)
+    assert h.savings_balance(conn, a, date(2026, 11, 20)) == 130_000
+    assert h.savings_balance(conn, b, date(2026, 11, 20)) == 100_000
+
+
+def test_wallet_value_is_compared_to_what_was_deposited_by_then(conn):
+    cat = savings_category_named(conn, "Crypto")
+    checking = _account(conn, "C/C", "checking")
+    for day, cents in (("2026-01-10", -100_000), ("2026-10-10", -400_000)):
+        _checking_transfer(conn, checking, day, cents, cat)
+    source = _checking_transfer(conn, checking, "2026-01-31", -1_000, cat)
+    _checking_transfer(conn, checking, "2026-01-31", 1_000, cat, mirror_of=source)     # jambe miroir : ignorée
+    w = _wallet(conn, category_id=cat)
+    _snap(conn, w, "2026-01-31T08:00:00+00:00", 106_000)
+    _snap(conn, w, "2026-12-31T08:00:00+00:00", 520_000)
+    today = date(2027, 1, 5)
+    for month, end, value, deposited in ((1, 31, 106_000, 101_000), (12, 31, 520_000, 501_000)):
+        d = h.dashboard(conn, Period(date(2026, month, 1), date(2026, month, end)), today)
+        [place] = d["places"]
+        assert (place["value"], place["deposited"], place["gap"]) == (value, deposited, value - deposited)
+        assert (d["crypto"]["deposited"], d["crypto"]["gap"]) == (deposited, value - deposited)
 
 
 def test_synced_livret_does_not_use_inferred_transfers(conn):

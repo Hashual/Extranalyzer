@@ -237,7 +237,9 @@ def test_secret_key_created_without_leftover_temp_file(settings):
 def test_security_headers(client):
     for path in ("/", "/static/app.js", "/api/tabs"):
         r = client.get(path)
-        assert r.headers["content-security-policy"] ==             "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        assert r.headers["content-security-policy"] == (
+            "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        assert r.headers["cross-origin-resource-policy"] == "same-origin"
         assert r.headers["x-content-type-options"] == "nosniff"
         assert r.headers["referrer-policy"] == "no-referrer"
     assert client.get("/api/tabs").headers["cache-control"] == "no-store"
@@ -267,19 +269,22 @@ def test_post_without_custom_header_forbidden(client):
 # --- Registre d'onglets ----------------------------------------------------------------------
 
 def test_default_tabs(client):
-    assert ENABLED_TABS == ["overview", "budget", "categories", "courses", "transactions", "epargne", "a_classer", "releves",
-                            "banque", "regles"]
+    assert ENABLED_TABS == ["overview", "analyses", "budget", "abonnements", "bilan", "categories", "courses",
+                            "transactions", "epargne", "a_classer", "releves", "banque", "regles"]
     assert client.get("/api/tabs").json() == [
-        {"id": "overview", "title": "Vue d'ensemble", "order": 10},
-        {"id": "budget", "title": "Budget", "order": 15},
-        {"id": "categories", "title": "Catégories", "order": 20},
-        {"id": "courses", "title": "Courses", "order": 25},
-        {"id": "transactions", "title": "Transactions", "order": 30},
-        {"id": "epargne", "title": "Épargne", "order": 40},
-        {"id": "a_classer", "title": "À classer", "order": 50},
-        {"id": "releves", "title": "Relevés", "order": 60},
-        {"id": "banque", "title": "Connexions", "order": 65},
-        {"id": "regles", "title": "Règles", "order": 70},
+        {"id": "overview", "title": "Vue d'ensemble", "order": 10, "group": "suivi"},
+        {"id": "analyses", "title": "Analyses", "order": 12, "group": "suivi"},
+        {"id": "budget", "title": "Budget", "order": 15, "group": "suivi"},
+        {"id": "abonnements", "title": "Abonnements", "order": 16, "group": "suivi"},
+        {"id": "bilan", "title": "Bilan annuel", "order": 18, "group": "suivi"},
+        {"id": "categories", "title": "Catégories", "order": 20, "group": "operations"},
+        {"id": "courses", "title": "Courses", "order": 25, "group": "operations"},
+        {"id": "transactions", "title": "Transactions", "order": 30, "group": "operations"},
+        {"id": "epargne", "title": "Épargne", "order": 40, "group": "patrimoine"},
+        {"id": "a_classer", "title": "À classer", "order": 50, "group": "operations"},
+        {"id": "releves", "title": "Relevés", "order": 60, "group": "reglages"},
+        {"id": "banque", "title": "Connexions", "order": 65, "group": "reglages"},
+        {"id": "regles", "title": "Règles", "order": 70, "group": "reglages"},
     ]
 
 
@@ -299,12 +304,24 @@ def test_only_enabled_tabs_are_mounted(settings, monkeypatch):
     assert c.get("/api/tabs/fake/ping").status_code == 404
 
 
+def test_unknown_tab_group_fails_at_startup(monkeypatch):
+    _fake_tab(monkeypatch, "fake", 50)
+    sys.modules["app.tabs.fake"].TAB = Tab("fake", "X", 1, APIRouter(), group="ailleurs")
+    with pytest.raises(RuntimeError, match="rubrique inconnue"):
+        load_tabs(["fake"])
+
+
+def test_production_password_hashing_cost():
+    from conftest import PRODUCTION_SCRYPT      # les tests tournent avec un hachage allégé (voir conftest.py)
+    assert PRODUCTION_SCRYPT["n"] >= 2 ** 14 and PRODUCTION_SCRYPT["r"] >= 8
+
+
 def test_injected_tab_module_is_served(settings, monkeypatch):
     _fake_tab(monkeypatch, "fake", 50)
     c = _client(settings, ["fake"])
     assert c.get("/api/tabs/fake/ping").status_code == 401
     _login(c)
-    assert c.get("/api/tabs").json() == [{"id": "fake", "title": "Factice", "order": 50}]
+    assert c.get("/api/tabs").json() == [{"id": "fake", "title": "Factice", "order": 50, "group": "suivi"}]
     assert c.get("/api/tabs/fake/ping").json() == {"pong": "fake"}
 
 
@@ -493,7 +510,11 @@ def test_static_shell_is_served(settings):
     assert r.status_code == 200 and "/static/app.js" in r.text
     assert "/static/vendor/chart.umd.min.js" in r.text
     assert re.search(r"<input id=.upload-input.[^>]* multiple[ >]", r.text)     # dépôt de plusieurs relevés
-    for path in ("/static/app.js", "/static/api.js", "/static/style.css", "/static/tabs/overview.js", "/static/tabs/courses.js",
+    # Le thème est posé avant le premier affichage ; aucun script ni style en ligne (la CSP les refuserait).
+    assert r.text.index("/static/theme.js") < r.text.index("/static/style.css")
+    assert not re.search(r"<script(?![^>]*\bsrc=)|<style|\sstyle=|\son\w+=", r.text)
+    for path in ("/static/theme.js", "/static/icons.js", "/static/manifest.json", "/static/icons/icon-192.png",
+                 "/static/app.js", "/static/api.js", "/static/style.css", "/static/tabs/overview.js", "/static/tabs/courses.js",
                  "/static/vendor/chart.umd.min.js"):
         assert c.get(path).status_code == 200, path
 

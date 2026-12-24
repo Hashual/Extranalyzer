@@ -24,7 +24,8 @@ function action(label, run, ctx, { className = "", confirm = null } = {}) {
   const button = el("button", { type: "button", className, text: label });
   const error = el("span", { className: "error", attrs: { role: "alert" } });
   button.addEventListener("click", async () => {
-    if (confirm && !(await confirmDialog(confirm))) return;
+    const danger = /\bdanger\b/.test(className);
+    if (confirm && !(await confirmDialog(confirm, { confirmLabel: label, danger }))) return;
     button.disabled = true;
     error.textContent = "";
     try {
@@ -217,7 +218,7 @@ function authenticatorView(state, ctx) {
  */
 function recheckOnce(node, ctx) {
   recheckAfterLink = false;
-  setTimeout(() => { if (node.isConnected) ctx.refresh(); }, RECHECK_MS);
+  setTimeout(() => { if (node.isConnected) ctx.refresh().catch(() => {}); }, RECHECK_MS);
 }
 
 function linkedView(state, notice, ctx) {

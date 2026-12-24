@@ -7,18 +7,49 @@ the image: they are uploaded through the web interface and live only in the `dat
 > The application's interface is in French. In this guide, interface labels are quoted in French, with
 > an English translation where helpful.
 
+## What it does
+
+The interface is designed for the phone first: a bottom navigation bar with the main tabs, and everything else
+under "Plus" (More). On a computer, the same menu is a sidebar.
+
+| Tab | What you find there |
+|-----|---------------------|
+| Vue d'ensemble | Totals with their one-year trend, spending by category, month by month evolution, upcoming payments |
+| Analyses | Where the money goes (Sankey diagram), pace of the month against your usual one, spending calendar, days of the week, detailed breakdown (treemap), savings rate |
+| Budget | Monthly targets per category, projection to the end of the period, assistant that suggests targets |
+| Abonnements | Subscriptions and fixed charges detected on their own, payments due in the next 30 days, alerts (price increase, possible double debit, unusual amount, missed payment) |
+| Bilan annuel | The year in figures and highlights, printable or saved as PDF |
+| Catégories, Courses, Transactions | Details per category, shopping receipts, search by text, amount or date, CSV export |
+| À classer, Règles | Operations left to classify (with suggestions) and the automatic rules |
+| Épargne | Savings accounts, wallets and securities, with their history |
+| Relevés, Connexions | Uploaded statements, and automatic sources (bank, Solana, Kraken, Trade Republic, Gmail) |
+
+- **Hiding amounts**: the eye button masks everything at once; its menu chooses what to mask (spending, income,
+  savings, balances). Masked amounts also disappear from charts, tooltips and screen reader labels.
+- **Theme**: automatic (follows the device), light or dark, at the bottom of the menu.
+- **On the home screen**: "Add to Home Screen" in the phone's browser installs the application with its icon,
+  in full screen. It still needs the VPN: nothing is stored offline on the phone. Browsers only offer a
+  true installation over HTTPS; over plain HTTP some of them create a simple shortcut instead.
+- The interface needs a browser from late 2023 or newer (iOS 17, Chrome 114, Firefox 125).
+
 ## Docker image
 
-- Multi-stage build on `python:3.12-alpine`; the `build` stage only accepts binary wheels
-  (`--only-binary=:all:`), with no compilation. The final image contains no pip cache or build tools, runs
-  as an unprivileged user (uid 10001) and uses a read-only root filesystem.
+- Multi-stage build on `python:3.12-alpine`; only binary wheels are accepted (`--only-binary=:all:`), with no
+  compilation. The final image contains no pip or build tools, runs as an unprivileged user (uid 10001) and
+  uses a read-only root filesystem.
+- Two layers: the system and the dependencies, which rarely change, then the application code (under 2 MB).
+  An application update therefore only makes the Pi download the second one.
+- Dead weight is removed: Pillow and pypdfium2 (pdfplumber only needs them to draw pages), Asian character
+  tables and unused parts of the standard library. `tests/test_constraints.py` checks that reading a PDF does
+  not need them.
+- `TZ` defaults to `Europe/Paris` ("today" follows French time); override it under `environment` if needed.
 - Minimal build context (`.dockerignore` as an allowlist: only `app/`, `pyproject.toml` and
   `constraints.txt`).
-- Pinned dependencies: the `build` stage installs the exact versions from `constraints.txt` (see
+- Pinned dependencies: the build installs the exact versions from `constraints.txt` (see
   "Pinned dependencies"), so two builds of the same commit produce the same packages.
-- Image size: about 122 MB on arm64 (see "Measured sizes").
-- Fallback: if a dependency had no `musllinux` wheel for aarch64, switch both `FROM` lines in the
-  `Dockerfile` to `python:3.12-slim` (not needed so far).
+- Image size: about 71 MB on arm64 (see "Measured sizes").
+- Fallback: if a dependency had no `musllinux` wheel for aarch64, switch the `python:3.12-alpine` lines in
+  the `Dockerfile` to `python:3.12-slim` and adapt the `adduser` and `HEALTHCHECK` commands (not needed so far).
 
 ## Building and installing the image
 
@@ -104,6 +135,15 @@ docker build -t extranalyzer:arm64 .
 
 4. Open `http://<BIND_ADDR>:8000` from a device connected to the WireGuard VPN.
 
+   The application answers to IP addresses, to names without a dot, and to local names (`.local`, `.lan`,
+   `.home`, `.internal`, `.home.arpa`, `.localhost`). Any other name is refused, so that a malicious website
+   cannot reach it through your browser. If you open it by a public name (behind a reverse proxy, or a name
+   given by your VPN), declare it in `.env`, separated by commas if there are several:
+
+   ```bash
+   echo 'ALLOWED_HOSTS=comptes.example.com' >> .env
+   ```
+
 The container is hardened: read-only filesystem (writes only to the `/data` volume and a 64 MB `/tmp`
 tmpfs), `cap_drop: ALL`, `no-new-privileges`, 256 MB of memory, 1 CPU, capped logs (`max-size: 1m`,
 `max-file: "3"`). Optional variable: `EXTRANALYZER_MAX_UPLOAD_MB` (defaults to 20).
@@ -183,6 +223,10 @@ Consent usually lasts 180 days; a "Banque : renouveler" (Bank: renew) badge appe
 first bank's consent expires ("Renouveler le consentement", Renew consent, in the tab). The key never
 leaves the Docker secret; no token, session identifier or full IBAN is ever logged or displayed.
 
+When a bank is disconnected and Enable Banking does not confirm that the access is closed, the tab says so and
+the closing is retried at each scheduled sync until the consent expires. With `SYNC_HOURS=0` there is no
+retry: remove the access from the bank's own customer area.
+
 ### Solana wallets (Helius)
 
 Optional: tracks, read-only, the euro value of Solana wallets (SOL, tokens, staking accounts) from their
@@ -201,6 +245,8 @@ The key is stored in the data volume (`/data/helius.key`, mode 600), so it is pa
 backups. It is never written to the database, logged or displayed again; it can be replaced or deleted
 from the same section. The container must be able to reach `https://mainnet.helius-rpc.com` outbound.
 Scheduled refresh follows `SYNC_HOURS` (defaults to 12; 0 disables it).
+
+Every reading is kept in the database. The charts use the last one of each day (UTC).
 
 **Administrator variant (optional)**: provide the key as a Docker secret. It then takes precedence over
 the key entered in the interface, which can no longer change it.
@@ -276,6 +322,9 @@ and of the Bourse section read the accounts on demand.
 - `lecture impossible de EXTRANALYZER_PASSWORD_FILE` (cannot read) in `docker compose logs`: the secret is
   not readable by uid 10001; redo the `chown 10001:10001` and `chmod 400` above, then
   `docker compose up -d --force-recreate`.
+- The browser shows `nom d'hôte non autorisé` (host name not allowed): set `ALLOWED_HOSTS` as described in
+  "Deploying", then `docker compose up -d`; or open the application by its IP address. Your `docker-compose.yml`
+  must contain the `EXTRANALYZER_ALLOWED_HOSTS` line: if it does not, copy the new file to the Pi first.
 - `required variable BIND_ADDR is missing`: the `.env` file is missing or is not next to the compose file.
 - `lecture impossible de EXTRANALYZER_GMAIL_APP_PASSWORD_FILE` in `docker compose logs` (advanced receipt
   setup only): same cause as for the password; redo the `chown 10001:10001` and `chmod 400` on this file.
@@ -307,6 +356,10 @@ What fetching does:
   `intermarche/Tickets de caisses` (store `intermarche`), once an hour and at startup; "Relever
   maintenant" (Fetch now), in the Connexions or Courses tab, runs it on demand.
 - PDFs are stored in `receipts/` in the `data` volume.
+- Each PDF is read in a separate process, limited to about 128 MB of memory and 60 seconds: a malicious file
+  gives a receipt "en erreur" (failed) without stopping the application. If a healthy receipt fails this way
+  after a restart, "Relire les tickets" (Read again) repairs it.
+- An email over 15 MB, or an unreadable one, is skipped and reported in the Connexions tab until the next fetch.
 - The only outbound connection used for fetching is `imap.gmail.com:993` (verified TLS).
 - Logs contain no address, password, product name or amount.
 
@@ -347,11 +400,23 @@ docker run --rm -v extranalyzer_data:/data -v "$PWD":/backup alpine \
 docker compose up -d
 ```
 
-The archive contains the statement PDFs, the receipt PDFs (`receipts/`) and the database: store it
-outside the repository, encrypted if it leaves the Pi.
+The archive contains the statement PDFs, the receipt PDFs (`receipts/`), the database, and the **working
+credentials** entered in the Connexions tab (Gmail app password, Kraken and Helius keys, Trade Republic
+session, bank consents). Store it outside the repository, encrypted if it leaves the Pi. If a copy is lost,
+revoke these credentials with each service: changing the application's password is not enough.
 
 ## Updating
 
+- **Update to the version with the Analyses, Abonnements and Bilan annuel tabs**: make a backup first (see
+  above). At the first startup, the application separates operations wrongly paired as internal transfers (a cash
+  withdrawal or a card payment of the same amount as a deposit on a savings account). Some may reappear in
+  "À classer", and the totals of past months may change: the new ones are right. If you feed a savings account
+  by direct debit ("PRLV"), these debits are separated too: classify one of them in "Épargne" with a rule, and
+  all are paired again. If a real transfer to a savings account stays in "À classer", classify it in that
+  account: the totals are then right.
+
+  Copy the new `docker-compose.yml` to the Pi **only if** you open the application by a public name: it passes
+  `ALLOWED_HOSTS` (see "Deploying"). On each device, the page reloads itself once at the first opening.
 - **Update to the version with the Connexions tab** (all options): copy the new `docker-compose.yml` to
   the Pi (the published image does not contain it; with option B it comes with `git pull`). It no longer
   declares a Gmail secret: nothing to create. Receipt fetching is now enabled from the Connexions tab (see
@@ -374,13 +439,21 @@ outside the repository, encrypted if it leaves the Pi.
 ```bash
 python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"
 .venv/Scripts/python -m pytest
+.venv/Scripts/python scripts/demo.py      # http://127.0.0.1:8765, password "demo"
 ```
+
+`scripts/demo.py` starts the application on fifteen months of made-up operations, savings accounts, wallets,
+receipts and budget targets, recreated at each launch: use it to work on the interface without any real
+statement.
+
+The interface (`app/web/`) is plain JavaScript modules and one stylesheet, with no build step. A tab is a
+server module (`app/tabs/<id>.py`), a client module (`app/web/tabs/<id>.js`) and its name in `ENABLED_TABS`
+(`app/tabs/__init__.py`).
 
 ## Pinned dependencies
 
-`constraints.txt` pins the exact version of every package in the image: build tools (`setuptools`,
-`wheel`), the dependencies from `pyproject.toml` and all their transitive dependencies. The `Dockerfile`
-applies it (`-c constraints.txt`); `pyproject.toml` keeps unversioned dependencies for local development.
+`constraints.txt` pins the exact version of every package in the image: the dependencies from `pyproject.toml`
+and all their transitive dependencies. The `Dockerfile` applies it (`-c`); `pyproject.toml` keeps unversioned dependencies for local development.
 `tests/test_constraints.py` checks that nothing is missing and that the `Dockerfile` uses it.
 
 Every version must exist as a wheel for linux/arm64 musl (`python:3.12-alpine`), otherwise the build
@@ -393,7 +466,7 @@ fails (`--only-binary=:all:`). To update:
    needed: some packages, such as `pydantic_core`, only publish `musllinux_1_1`):
 
    ```bash
-   .venv/Scripts/python -m pip install --dry-run --ignore-installed --target .tmp-check -c constraints.txt --only-binary=:all: --platform musllinux_1_2_aarch64 --platform musllinux_1_1_aarch64 --python-version 3.12 --implementation cp --abi cp312 setuptools wheel fastapi uvicorn python-multipart pdfplumber itsdangerous
+   .venv/Scripts/python -m pip install --dry-run --ignore-installed --target .tmp-check -c constraints.txt --only-binary=:all: --platform musllinux_1_2_aarch64 --platform musllinux_1_1_aarch64 --python-version 3.12 --implementation cp --abi cp312 fastapi uvicorn python-multipart pdfplumber itsdangerous websockets
    ```
 
    The "Would install" list must match the versions in `constraints.txt` exactly.
@@ -405,7 +478,7 @@ Measured with `docker image ls extranalyzer`:
 
 | Platform     | Image size |
 |--------------|------------|
-| linux/arm64  | 122 MB     |
-| linux/amd64  | 117 MB     |
+| linux/arm64  | 71 MB      |
+| linux/amd64  | 68 MB      |
 
-Idle memory (container started, one statement imported): about 48 MB.
+Idle memory (container started, one statement and two receipts imported): about 60 MB.

@@ -2,19 +2,18 @@
 
 Aucun jeton, identifiant de session ni corps de réponse n'est journalisé.
 """
-import http.client
 import json
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from datetime import date
 
+from app.sources.base import storable
 from app.sources.enablebanking.jwt import load_private_key, make_jwt
+from app.sources import transport
+from app.sources.transport import TransportError, fetch, http_error
 
 BASE_URL = "https://api.enablebanking.com"
-TIMEOUT_S = 30
 TOKEN_LIFETIME = 3600
 MAX_PAGES = 200
 
@@ -36,15 +35,17 @@ class RateLimited(EnableBankingError):
     """La banque limite le nombre de consultations : réessayer plus tard."""
 
 
+class ResponseTooLarge(EnableBankingError):
+    """Réponse abandonnée parce que trop volumineuse (voir `app.sources.transport`)."""
+
+
 def urllib_transport(method: str, url: str, headers: dict[str, str], body: bytes | None) -> tuple[int, bytes]:
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:   # certificat vérifié par défaut
-            return response.status, response.read()
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
-    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
-        raise EnableBankingError(0, "NETWORK", f"Enable Banking injoignable ({type(exc).__name__})") from None
+        status, _, raw = fetch(method, url, headers, body)
+    except TransportError as exc:
+        kind = ResponseTooLarge if isinstance(exc, transport.ResponseTooLarge) else EnableBankingError
+        raise kind(0, "NETWORK", f"Enable Banking injoignable ({exc})") from None
+    return status, raw
 
 
 def _error(status: int, body: bytes) -> EnableBankingError:
@@ -55,8 +56,8 @@ def _error(status: int, body: bytes) -> EnableBankingError:
     if not isinstance(data, dict):
         data = {}
     code = data["error"] if isinstance(data.get("error"), str) else str(data.get("code") or status)
-    message = data["message"] if isinstance(data.get("message"), str) else f"erreur HTTP {status}"
-    message = f"{message} ({code})"[:300]
+    message = data["message"] if isinstance(data.get("message"), str) else http_error(status)
+    message = storable(f"{message} ({code})"[:300])      # enregistré dans `last_error`
     if status == 429:
         return RateLimited(status, code, message)
     if status in (401, 403) and any(word in code.upper() for word in ("SESSION", "CONSENT", "REVOKED")):

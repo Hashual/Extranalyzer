@@ -11,6 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from app.classify.pipeline import reclassify
 from app.deps import get_conn
 from app.importer.amounts import from_cents
 from app.sources.enablebanking.client import EnableBankingError
@@ -151,7 +152,10 @@ def connect_bank(request: Request, body: ConnectBody | None = None):
 
 
 def _from_pasted(url: str) -> SessionBody:
-    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url.strip()).query))
+    try:
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url.strip()).query))
+    except ValueError:           # « http://[ » : crochet non refermé
+        raise HTTPException(400, "adresse de retour invalide : copiez-la en entier") from None
     return SessionBody(code=query.get("code"), state=query.get("state"), error=query.get("error"),
                        error_description=query.get("error_description"))
 
@@ -191,9 +195,16 @@ def accept_account_gap(external_id: int, request: Request):
     return {"ok": True}
 
 
+def _change_kind(conn: sqlite3.Connection, external_id: int, kind: str) -> None:
+    """Un virement vers un livret est de l'épargne, vers un compte courant une dépense : le classement repasse dès que
+    le type change, sans attendre le prochain import."""
+    if set_kind(conn, external_id, kind):
+        reclassify(conn)
+
+
 @router.post("/accounts/{external_id}/kind")
 def set_account_kind(external_id: int, body: KindBody, request: Request):
-    _call(lambda: _runtime(request).write(lambda conn: _commit(conn, set_kind, external_id, body.kind)))
+    _call(lambda: _runtime(request).write(lambda conn: _commit(conn, _change_kind, external_id, body.kind)))
     return {"ok": True}
 
 
@@ -203,17 +214,25 @@ def set_account_label(external_id: int, body: LabelBody, request: Request):
     return {"ok": True}
 
 
+UNCLOSED_MESSAGE = ("La banque est déconnectée d'Extranalyzer, mais la fermeture de l'accès n'a pas été confirmée. "
+                    "Elle sera retentée à la prochaine synchro planifiée, s'il y en a une ; vous pouvez aussi retirer "
+                    "cet accès depuis l'espace client de votre banque.")
+
+
+def _disconnect(request: Request, link_id: int | None = None) -> dict:
+    unclosed = _call(lambda: _runtime(request).disconnect(link_id))
+    return {"ok": True, "unclosed": unclosed, "message": UNCLOSED_MESSAGE if unclosed else None}
+
+
 @router.post("/links/{link_id}/disconnect")
 def disconnect_link(link_id: int, request: Request):
-    _call(lambda: _runtime(request).disconnect(link_id))
-    return {"ok": True}
+    return _disconnect(request, link_id)
 
 
 @router.post("/disconnect")
 def disconnect(request: Request):
     """Déconnecte toutes les banques."""
-    _call(_runtime(request).disconnect)
-    return {"ok": True}
+    return _disconnect(request)
 
 
 def _commit(conn: sqlite3.Connection, fn, *args, **kwargs):
@@ -226,4 +245,4 @@ def _commit(conn: sqlite3.Connection, fn, *args, **kwargs):
         raise
 
 
-TAB = Tab("banque", "Connexions", 65, router)
+TAB = Tab("banque", "Connexions", 65, router, group="reglages")
