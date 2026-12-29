@@ -191,3 +191,52 @@ def test_nothing_is_dropped_without_proof(conn):
     conn.execute("UPDATE wallets SET provider = 'kraken'")
     conn.execute("DELETE FROM wallet_snapshots WHERE taken_at = ?", (AFTER,))
     assert double_counted(conn, wallet) == {}                            # aucun relevé corrigé auquel se comparer
+
+
+def _purchase_then_gone(conn, second=("stake", "SOL", "4.5", 24_000)):
+    """Un achat de 1,5 SOL lu à la fois disponible et placé pendant deux relevés, puis absent du disponible."""
+    wallet = _wallet(conn)
+    _read(conn, wallet, "2026-12-02T20:00:00+00:00", ("stake", "SOL", "1", 6_000), ("stake", "ETH", "1", 5_000))
+    twice = [_read(conn, wallet, at, ("stake", "SOL", "2.5005", 15_000), ("sol", "SOL", "1.5", 9_000),
+                   ("stake", "ETH", "1", 5_000), ("token", "ETH", "0.5", 2_500))
+             for at in ("2026-12-03T11:00:00+00:00", "2026-12-04T12:00:00+00:00")]
+    _read(conn, wallet, "2026-12-05T01:00:00+00:00", second, ("stake", "ETH", "1.5", 7_500))
+    _read(conn, wallet, AFTER, second, ("stake", "ETH", "1.5", 7_500))
+    return wallet, twice
+
+
+def test_purchase_seen_both_available_and_placed_is_counted_once(conn):
+    wallet, twice = _purchase_then_gone(conn)
+    # L'ETH disponible (0,5) est un vrai achat : la quantité placée n'a pas bougé quand il est arrivé.
+    assert {s: sum(d.values()) for s, d in double_counted(conn, wallet).items()} == dict.fromkeys(twice, 9_000)
+    points = {p["date"]: p["crypto"] for p in h.series(conn, date(2026, 12, 2), date(2026, 12, 6))}
+    assert [points[date(2026, 12, day)] for day in (2, 3, 4, 5)] == [11_000, 22_500, 22_500, 31_500]
+
+
+def test_real_purchase_after_a_double_one_is_kept(conn):
+    """Un nouvel achat laissé disponible change la quantité : le doublon n'est plus prouvé, rien n'est retiré."""
+    wallet, twice = _purchase_then_gone(conn)
+    changed = conn.execute("SELECT id FROM wallet_positions WHERE snapshot_id = ? AND kind = 'sol'", (twice[1],)).fetchone()[0]
+    conn.execute("UPDATE wallet_positions SET amount = '1.9' WHERE id = ?", (changed,))
+    assert list(double_counted(conn, wallet)) == [twice[0]]
+
+
+def test_available_part_is_kept_until_it_is_merged_into_the_placed_one(conn):
+    """Premier relevé : 7 AVAX disponibles et 39 placés, séparés. Ensuite les 7 figurent aussi dans les 46 placés."""
+    wallet = _wallet(conn)
+    _read(conn, wallet, "2026-11-21T16:00:00+00:00", ("token", "AVAX", "7", 4_200), ("stake", "AVAX", "39", 23_400))
+    merged = _read(conn, wallet, BEFORE, ("token", "AVAX", "7", 4_200), ("stake", "AVAX", "46", 27_600))
+    _read(conn, wallet, AFTER, ("stake", "AVAX", "46", 27_600))
+    assert {s: sum(d.values()) for s, d in double_counted(conn, wallet).items()} == {merged: 4_200}
+
+
+def test_whole_available_part_is_double_once_a_purchase_is(conn):
+    """Kraken place tout le solde disponible d'un actif, ou rien : un achat en double prouve que la part disponible
+    d'avant l'était aussi, même vidée avant le correctif."""
+    wallet = _wallet(conn)
+    _read(conn, wallet, "2026-11-21T16:00:00+00:00", ("token", "BTC", "0.03", 1_800))      # Earn pas encore lu
+    old = [_read(conn, wallet, BEFORE, ("token", "BTC", "0.03", 1_800), ("stake", "BTC", "0.5", 30_000)),
+           _read(conn, wallet, "2026-12-03T11:00:00+00:00", ("token", "BTC", "0.23", 13_800), ("stake", "BTC", "0.7", 42_000))]
+    _read(conn, wallet, "2026-12-05T01:00:00+00:00", ("stake", "BTC", "1", 60_000))
+    _read(conn, wallet, AFTER, ("stake", "BTC", "1", 60_000))
+    assert {s: sum(d.values()) for s, d in double_counted(conn, wallet).items()} == {old[0]: 1_800, old[1]: 13_800}
