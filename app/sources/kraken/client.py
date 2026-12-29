@@ -144,3 +144,16 @@ class KrakenClient:
         if not pairs:
             return {}
         return {k: v for k, v in self._public("Ticker", {"pair": ",".join(pairs)}).items() if isinstance(v, dict)}
+
+    def ohlc(self, pair: str, minutes: int) -> list[tuple[int, str]]:
+        """Bougies d'une paire, de la plus ancienne à la plus récente (720 au plus) : (début, cours moyen de la bougie).
+        Sans échange pendant la bougie, le cours moyen vaut 0 : on prend la clôture."""
+        found = []
+        for name, rows in self._public("OHLC", {"pair": pair, "interval": str(minutes)}).items():
+            for row in rows if name != "last" and isinstance(rows, list) else []:
+                try:
+                    start, close, average = int(row[0]), str(row[4]), str(row[5])
+                    found.append((start, average if float(average) > 0 else close))
+                except (IndexError, KeyError, TypeError, ValueError):
+                    continue
+        return sorted(found)

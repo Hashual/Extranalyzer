@@ -342,6 +342,22 @@ CREATE TABLE tax_marks (
 );
 -- fin v15
 
-PRAGMA user_version = 15;
+-- v16 : historique Kraken importé (« Registres »)
+CREATE TABLE kraken_ledger (
+    wallet_id INTEGER NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+    txid TEXT NOT NULL,                    -- identifiant Kraken de la ligne : un fichier redéposé ne crée pas de doublon
+    refid TEXT NOT NULL,                   -- commun aux lignes d'une même opération
+    at TEXT NOT NULL,
+    type TEXT NOT NULL,
+    subtype TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    fee TEXT NOT NULL,
+    price_eur TEXT NULL,                   -- cours public du moment, là où l'opération n'a pas d'euros
+    PRIMARY KEY(wallet_id, txid)
+);
+-- fin v16
+
+PRAGMA user_version = 16;
 
 COMMIT;

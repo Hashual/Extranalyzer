@@ -273,6 +273,10 @@ or dollar pair converted at the EUR/USD rate); an asset without a pair stays unp
 2. In Extranalyzer, **Connexions** tab, "Compte Kraken" section: paste the API key and the private key, then
    click "Relier Kraken". The application checks them by reading the balances before saving them.
 
+To see where a gain or loss comes from (fees, losses on swaps, crypto sent elsewhere, change in what you still hold), export
+your **Ledgers** ("Registres") from Kraken as CSV and drop the file on the Kraken page of the **Épargne** tab. The file is read
+and stored locally; past prices come from Kraken's public candles, and only pair names are sent.
+
 The key is stored in the data volume (`/data/kraken.key`, mode 600), never written to the database, logged or
 displayed again. "Délier Kraken" deletes it; the account and its history stay in Épargne. The container must be
 able to reach `https://api.kraken.com` outbound. Scheduled refresh follows `SYNC_HOURS`.
