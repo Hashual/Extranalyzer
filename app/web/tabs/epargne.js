@@ -8,6 +8,7 @@ import { amount, confirmDialog, el, emptyNote, formatDate, hasTab, money, moneyR
 import { isMasked, MASK } from "../privacy.js";
 import { localToday } from "../period.js";
 import { positionsBlock } from "./banque-wallets.js";
+import { krakenHistory } from "./epargne-kraken.js";
 
 export const id = "epargne";
 export const title = "Épargne";
@@ -702,7 +703,7 @@ async function placePage(container, ctx, placeId) {
         el("div", {}, el("h2", { text: place.name }), el("p", {}, freshness(place, d.as_of), " ", reconnectLink(place, ctx))),
         refresh),
       takeMarketNotice(ctx)),
-    placeTiles(place), placeCurve(d), positions, placeOperations(ctx, d),
+    placeTiles(place), placeCurve(d), krakenHistory(ctx, d), positions, placeOperations(ctx, d),
   ].filter(Boolean));
 }
 

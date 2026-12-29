@@ -6,7 +6,7 @@ from typing import TypeVar
 
 T = TypeVar("T")
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 BUSY_TIMEOUT_S = 30     # une écriture d'onglet attend la fin d'une ré-analyse au lieu d'échouer
 
 _MIGRATE_2_TO_3 = """
@@ -338,6 +338,26 @@ PRAGMA user_version = 15;
 COMMIT;
 """
 
+# 15 -> 16 : historique Kraken importé (« Registres »)
+_MIGRATE_15_TO_16 = """
+BEGIN;
+CREATE TABLE kraken_ledger (
+    wallet_id INTEGER NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+    txid TEXT NOT NULL,                    -- identifiant Kraken de la ligne : un fichier redéposé ne crée pas de doublon
+    refid TEXT NOT NULL,                   -- commun aux lignes d'une même opération
+    at TEXT NOT NULL,
+    type TEXT NOT NULL,
+    subtype TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    fee TEXT NOT NULL,
+    price_eur TEXT NULL,                   -- cours public du moment, là où l'opération n'a pas d'euros
+    PRIMARY KEY(wallet_id, txid)
+);
+PRAGMA user_version = 16;
+COMMIT;
+"""
+
 
 def _migrate_13_to_14(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys=OFF")     # sans effet dans une transaction : donc avant le script
@@ -417,6 +437,9 @@ def connect(path: Path, *, check_same_thread: bool = True) -> sqlite3.Connection
             version = 14
         if version == 14:   # 14 -> 15 : suivi de la déclaration de revenus
             conn.executescript(_MIGRATE_14_TO_15)
+            version = 15
+        if version == 15:   # 15 -> 16 : historique Kraken importé
+            conn.executescript(_MIGRATE_15_TO_16)
     except Exception:
         if conn.in_transaction:
             conn.rollback()

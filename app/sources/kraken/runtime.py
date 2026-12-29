@@ -9,6 +9,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +17,7 @@ from pathlib import Path
 from app.classify.savings_target import savings_category_named
 from app.sources.enablebanking.client import Transport, urllib_transport
 from app.sources.enablebanking.link import Runner
+from app.sources.kraken import ledger, prices
 from app.sources.kraken.client import BASE_URL, AuthError, KrakenClient, KrakenError, RateLimited, decode_secret
 from app.sources.kraken.holdings import read_account
 from app.sources.solana import wallets
@@ -26,6 +28,7 @@ log = logging.getLogger(__name__)
 PROVIDER = "kraken"
 DEFAULT_LABEL = "Kraken"
 RATE_LIMITED_MESSAGE = "limite de requêtes Kraken atteinte, réessayez plus tard"
+NO_SECRET = "A" * 44         # les cours publics se lisent sans clé
 KEY_PATTERN = re.compile(r"[A-Za-z0-9+/=]{16,128}")
 
 
@@ -80,8 +83,9 @@ def _read_stored_key(path: Path | None) -> tuple[str, str] | None:
 
 class KrakenRuntime:
     def __init__(self, read: Runner, write: Runner, transport: Transport = urllib_transport,
-                 clock: Callable[[], datetime] = _utc_now, key_file: Path | None = None, base_url: str = BASE_URL):
-        self._read, self._write, self._clock = read, write, clock
+                 clock: Callable[[], datetime] = _utc_now, key_file: Path | None = None, base_url: str = BASE_URL,
+                 pause: Callable[[float], None] = time.sleep):
+        self._read, self._write, self._clock, self._pause = read, write, clock, pause
         self._transport, self._key_file, self._base_url = transport, key_file, base_url
         self.client: KrakenClient | None = None
         stored = _read_stored_key(key_file)
@@ -168,9 +172,34 @@ class KrakenRuntime:
             summary = RefreshSummary(refreshed=int(recorded is True), errors=int(recorded is False))
             log.info("actualisation du compte Kraken (%s) : %d relevé(s), %d erreur(s)", trigger,
                      summary.refreshed, summary.errors)
+            self.fill_prices(target)
             return summary
         finally:
             self._lock.release()
+
+    def import_history(self, data: bytes, max_bytes: int) -> dict:
+        """Enregistre un historique « Registres » puis cherche les cours manquants. Lève LedgerError (fichier refusé) ou
+        NotConfigured (aucun compte Kraken suivi)."""
+        target = self._read(account_id)
+        if target is None:
+            raise NotConfigured("reliez d'abord votre compte Kraken dans l'onglet Connexions")
+        entries = ledger.parse(data, max_bytes)
+        added = self._write(_committed(lambda conn: ledger.store(conn, target, entries)))
+        log.info("historique Kraken importé : %d ligne(s), dont %d nouvelle(s)", len(entries), added)
+        return {"rows": len(entries), "added": added, "unpriced": self.fill_prices(target)}
+
+    def fill_prices(self, target: int) -> int:
+        """Complète les cours passés manquants ; n'échoue jamais (nouvel essai à la prochaine actualisation)."""
+        client = self.client or KrakenClient("", NO_SECRET, self._base_url, transport=self._transport)
+        try:
+            return prices.fill(client, self._read, self._write, target, self._clock(), self._pause)
+        except Exception as exc:     # noqa: BLE001 — l'historique est enregistré : sa lecture ne dépend pas des cours
+            log.error("cours passés Kraken indisponibles (%s)", type(exc).__name__)
+            return -1
+
+    def clear_history(self) -> int:
+        target = self._read(account_id)
+        return 0 if target is None else self._write(_committed(lambda conn: ledger.clear(conn, target)))
 
     def scheduled_tick(self) -> None:
         """Un tour de la synchro planifiée ; n'échoue jamais (le thread continue)."""

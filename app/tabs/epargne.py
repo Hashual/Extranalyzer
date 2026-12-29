@@ -74,7 +74,8 @@ def summary(conn: Annotated[sqlite3.Connection, Depends(get_conn)], s: Annotated
 
 # Champs en centimes du tableau de bord ; les compteurs (count, unknown_count, ...) restent des entiers.
 _CENTS = {"value", "change", "deposited", "gap", "compared_value", "savings", "crypto", "market", "deposited_period",
-          "market_change", "amount"}
+          "market_change", "amount", "paid_in", "fees", "realized", "sent_out", "received", "other", "in_transit", "hidden",
+          "latent", "cost", "gain"}
 
 
 def _euros(node, key=None):

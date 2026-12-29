@@ -7,6 +7,7 @@ from bisect import bisect_right
 from datetime import date, timedelta
 from itertools import accumulate
 
+from app.analytics import kraken_costs
 from app.analytics.periods import Period
 from app.classify.savings_target import savings_category_for_account
 from app.sources.kraken.history import double_counted
@@ -413,13 +414,14 @@ def _wallet_place(conn: sqlite3.Connection, row: tuple, as_of: date, before: dat
 
 
 def wallet_detail(conn: sqlite3.Connection, wallet_id: int, period: Period, today: date) -> dict | None:
-    """Page d'un placement : sa carte, sa valeur face au net versé depuis le premier versement ou relevé, et ses
-    versements, jusqu'à la fin de la période. None si le portefeuille n'existe pas."""
+    """Page d'un placement : sa carte, sa valeur face au net versé depuis le premier versement ou relevé, ses versements
+    et, pour Kraken, l'origine du gain (`history`, None sans historique importé), jusqu'à la fin de la période. None si le
+    portefeuille n'existe pas."""
     row = conn.execute(f"{_WALLETS} WHERE id = ?", (wallet_id,)).fetchone()
     if row is None:
         return None
     as_of, hidden = min(period.end, today), hidden_mints(conn)
-    place, snaps, _ = _wallet_place(conn, row, as_of, period.start - timedelta(days=1), hidden)
+    place, snaps, found = _wallet_place(conn, row, as_of, period.start - timedelta(days=1), hidden)
     operations = [] if place["category_id"] is None else conn.execute(
         "SELECT t.id, t.op_date, t.label, a.label, -t.amount_cents FROM transactions t "
         "JOIN accounts a ON a.id = t.account_id WHERE t.category_id = ? AND t.mirror_of IS NULL AND t.op_date <= ? "
@@ -434,7 +436,8 @@ def wallet_detail(conn: sqlite3.Connection, wallet_id: int, period: Period, toda
                 for day in _sample_days(first, as_of)],
             "operations": [{"id": i, "date": day, "label": label, "account": account, "amount": cents}
                            for i, day, label, account, cents in operations[:-OPERATIONS_MAX - 1:-1]],
-            "operations_total": len(operations)}
+            "operations_total": len(operations),
+            "history": kraken_costs.breakdown(conn, wallet_id, place, None if found is None else found[1], snaps.ignored, hidden)}
 
 
 def dashboard(conn: sqlite3.Connection, period: Period, today: date) -> dict:

@@ -6,11 +6,13 @@ dans l'onglet Épargne. Renommer ou retirer le compte passe par les routes des p
 import sqlite3
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app.deps import get_conn
 from app.sources.kraken.client import KrakenError, RateLimited
+from app.sources.kraken.ledger import LedgerError
 from app.sources.kraken.runtime import KeyInvalid, KrakenRuntime, NotConfigured, account_id
 from app.sources.solana.runtime import RefreshBusy
 
@@ -71,3 +73,24 @@ def delete_key(request: Request):
 @router.post("/refresh")
 def refresh(request: Request):
     return _refresh(request, "manuelle")
+
+
+@router.post("/history")
+async def import_history(request: Request, file: Annotated[UploadFile, File()]):
+    """Historique « Registres » exporté de Kraken (CSV ou ZIP). Un fichier redéposé n'ajoute que les lignes nouvelles."""
+    limit = request.app.state.max_upload_bytes
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, "fichier trop volumineux")
+    try:
+        return await run_in_threadpool(_runtime(request).import_history, data, limit)
+    except NotConfigured as exc:
+        raise HTTPException(409, str(exc)) from None
+    except LedgerError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.delete("/history")
+def delete_history(request: Request):
+    """Efface l'historique importé ; les relevés et la valeur du compte ne changent pas."""
+    return {"deleted": _runtime(request).clear_history()}

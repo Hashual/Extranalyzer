@@ -109,9 +109,37 @@ def test_connect_waits_on_busy_database(tmp_path):
     c.close()
 
 
+def _as_v15(schema: str) -> str:
+    """Schéma courant ramené à la version 15 (sans historique Kraken importé)."""
+    v15 = re.sub(r"-- v16 :.*?-- fin v16\n\n?", "", schema, flags=re.S).replace("user_version = 16", "user_version = 15")
+    assert "kraken_ledger" not in v15 and "user_version = 15" in v15
+    return v15
+
+
+def test_migrate_15_to_16_adds_kraken_ledger(tmp_path):
+    from importlib import resources
+    schema = resources.files("app.store").joinpath("schema.sql").read_text(encoding="utf-8")
+    raw = sqlite3.connect(tmp_path / "v15.db")
+    raw.executescript(_as_v15(schema))
+    raw.execute("INSERT INTO wallets(id, address, label, created_at, provider) VALUES (2, 'kraken', 'Kraken', 'x', 'kraken')")
+    raw.commit()
+    raw.close()
+    c = connect(tmp_path / "v15.db")
+    fresh = connect(tmp_path / "neuf.db")
+    columns = "SELECT name, type, \"notnull\", pk FROM pragma_table_info('kraken_ledger')"
+    assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert c.execute(columns).fetchall() == fresh.execute(columns).fetchall() != []
+    c.execute("INSERT INTO kraken_ledger(wallet_id, txid, refid, at, type, subtype, asset, amount, fee) "
+              "VALUES (2, 'L1', 'R1', 'x', 'deposit', '', 'ZEUR', '10', '0')")
+    c.execute("DELETE FROM wallets WHERE id = 2")                     # retirer le compte efface son historique
+    assert c.execute("SELECT COUNT(*) FROM kraken_ledger").fetchone()[0] == 0
+    c.close()
+    fresh.close()
+
+
 def _as_v14(schema: str) -> str:
     """Schéma courant ramené à la version 14 (sans suivi de la déclaration de revenus)."""
-    v14 = re.sub(r"-- v15 :.*?-- fin v15\n\n?", "", schema, flags=re.S).replace("user_version = 15", "user_version = 14")
+    v14 = re.sub(r"-- v15 :.*?-- fin v15\n\n?", "", _as_v15(schema), flags=re.S).replace("user_version = 15", "user_version = 14")
     assert "tax_marks" not in v14 and "user_version = 14" in v14
     return v14
 
