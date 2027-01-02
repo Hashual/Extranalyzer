@@ -143,7 +143,7 @@ def _slots(rows: list[tuple[str, str, int]]) -> list[tuple[tuple[str, int, int],
 
 def _carry_overrides(conn: sqlite3.Connection, old_section_id: int, keyed: list[_KeyedTx]) -> int:
     """Avant de remplacer les opérations de `old_section_id` par `keyed` : reporte les reclassements
-    manuels dont l'identité change (libellé relu autrement) sur l'opération de même date, même montant
+    manuels (et mois de prise en compte) dont l'identité change (libellé relu autrement) sur l'opération de même date, même montant
     et même rang ; renvoie le nombre de ceux qui ne trouvent aucune correspondance.
 
     Une identité cible déjà occupée (opération conservée telle quelle, ou autre reclassement manuel)
@@ -152,23 +152,27 @@ def _carry_overrides(conn: sqlite3.Connection, old_section_id: int, keyed: list[
     old_keys = [key for key, _, _ in old_rows]
     overrides = repo.manual_overrides_for(conn, old_keys)
     linked = repo.receipt_linked_keys(conn, old_keys)
-    if not overrides and not linked:
+    months = repo.month_override_keys(conn, old_keys)
+    decided = overrides.keys() | months
+    if not decided and not linked:
         return 0
     new_keys = {k.key for k in keyed}
     new_by_slot = dict(_slots([(k.key, k.tx.op_date.isoformat(), to_cents(k.tx.amount)) for k in keyed]))
     kept = set(old_keys) & new_keys
-    occupied = kept | set(repo.manual_overrides_for(conn, list(new_keys))) | repo.receipt_linked_keys(conn, list(new_keys))
+    occupied = (kept | set(repo.manual_overrides_for(conn, list(new_keys)))
+                | repo.receipt_linked_keys(conn, list(new_keys)) | repo.month_override_keys(conn, list(new_keys)))
     moves, orphaned = {}, 0
     for slot, old_key in _slots(old_rows):
-        if (old_key not in overrides and old_key not in linked) or old_key in new_keys:   # identité inchangée
+        if (old_key not in decided and old_key not in linked) or old_key in new_keys:   # identité inchangée
             continue
         target = new_by_slot.get(slot)
         if target is None or target in occupied:
-            orphaned += old_key in overrides
+            orphaned += old_key in decided
         else:
             moves[old_key] = target
             occupied.add(target)
     repo.move_receipt_links(conn, moves)
+    repo.move_month_overrides(conn, moves)
     return orphaned + repo.move_manual_overrides(conn, moves)
 
 

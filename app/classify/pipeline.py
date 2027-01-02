@@ -10,6 +10,7 @@ from app.classify.model import Example, Prediction, build_index, predict, predic
 from app.classify.rules import apply_rules, sync_mirrors
 from app.classify.transfers import classify_paired_sources, pair_internal_transfers, undo_invalid_pairs
 from app.config import auto_threshold
+from app.store.repo import refresh_moved
 
 # Les lignes `pair` ne sont pas des exemples : les virements internes sont déjà traités par l'appariement et
 # tireraient les suggestions vers Épargne. Tout exemple est donc de confiance (`trusted` reste une défense).
@@ -77,6 +78,7 @@ def reclassify(conn: sqlite3.Connection, threshold: float | None = None) -> dict
                  "AND (confidence IS NOT NULL OR suggested_category_id IS NOT NULL OR suggestion_reason IS NOT NULL "
                  "OR suggestion_support IS NOT NULL)")
     sync_mirrors(conn)
+    refresh_moved(conn)                 # une jambe miroir compte dans le même mois que sa source
     counts = dict(conn.execute(
         "SELECT classified_by, COUNT(*) FROM transactions WHERE mirror_of IS NULL "
         "AND classified_by IN ('rule', 'pair') GROUP BY classified_by").fetchall())

@@ -358,6 +358,17 @@ CREATE TABLE kraken_ledger (
 );
 -- fin v16
 
-PRAGMA user_version = 16;
+-- v17 : mois de prise en compte. `op_date` reste la date du relevé ; `budget_date`, lue par les analyses mensuelles,
+-- en diffère si l'utilisateur compte l'opération dans un autre mois (`month_overrides`, dont `moved_to` est dérivé).
+ALTER TABLE transactions ADD COLUMN moved_to TEXT NULL;
+ALTER TABLE transactions ADD COLUMN budget_date TEXT GENERATED ALWAYS AS (COALESCE(moved_to, op_date)) VIRTUAL;
+CREATE INDEX idx_transactions_budget_date ON transactions(budget_date);
+CREATE TABLE month_overrides (
+    tx_key TEXT PRIMARY KEY,
+    month TEXT NOT NULL CHECK(month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]')
+);
+-- fin v17
+
+PRAGMA user_version = 17;
 
 COMMIT;
