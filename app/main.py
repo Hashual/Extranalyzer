@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from app.analytics.totals import unclassified_count
+from app.analytics.totals import data_range, unclassified_count
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, RateLimiter, Sessions, load_or_create_secret, \
     verify_password
 from app.classify.pipeline import on_new_transactions, reclassify
@@ -167,9 +167,10 @@ def _meta(conn: sqlite3.Connection) -> dict:
         else:
             log.warning("catégorie %s ignorée : aucune racine (parent absent ou cycle)", i)
     unclassified = unclassified_count(conn)
-    low, high = conn.execute("SELECT MIN(op_date), MAX(op_date) FROM transactions").fetchone()
+    data = data_range(conn)
     return {"accounts": accounts, "categories": list(roots.values()), "unclassified_count": unclassified,
-            "data_range": {"min": low, "max": high}, "bank": bank_status(conn, datetime.now(timezone.utc))}
+            "data_range": {"min": data and data.start, "max": data and data.end},
+            "bank": bank_status(conn, datetime.now(timezone.utc))}
 
 
 def after_import(conn: sqlite3.Connection, ids: list[int]) -> None:

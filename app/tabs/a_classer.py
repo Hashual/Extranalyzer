@@ -56,7 +56,7 @@ def _sign(low: int, high: int) -> str:
 
 @router.get("/list")
 def list_groups(conn: Conn, s: Annotated[Scope, Depends(scope)]):
-    where, params = scope_clause(s.period, s.account_ids)
+    where, params = scope_clause(s.period, s.account_ids, real_dates=True)
     rows = conn.execute(
         f"""SELECT t.label_norm, COUNT(*), SUM(t.amount_cents), MIN(t.label), MIN(t.op_date), MAX(t.op_date),
                    MIN(t.amount_cents), MAX(t.amount_cents)
@@ -88,7 +88,7 @@ def list_groups(conn: Conn, s: Annotated[Scope, Depends(scope)]):
 def classify(body: ClassifyBody, conn: Conn, s: Annotated[Scope, Depends(scope)]):
     if conn.execute("SELECT 1 FROM categories WHERE id = ?", (body.category_id,)).fetchone() is None:
         raise HTTPException(404, f"catégorie {body.category_id} introuvable")
-    where, params = scope_clause(s.period, s.account_ids)
+    where, params = scope_clause(s.period, s.account_ids, real_dates=True)
     tx_ids = [row[0] for row in conn.execute(
         f"SELECT t.id {GROUP_FROM} WHERE {where} AND t.category_id IS NULL AND t.label_norm = ?",
         params + [body.label_norm])]
@@ -127,7 +127,7 @@ def accept_suggestions(body: AcceptBody, conn: Conn, s: Annotated[Scope, Depends
     for category_id in {item.category_id for item in body.items}:
         if conn.execute("SELECT 1 FROM categories WHERE id = ?", (category_id,)).fetchone() is None:
             raise HTTPException(404, f"catégorie {category_id} introuvable")
-    where, params = scope_clause(s.period, s.account_ids)
+    where, params = scope_clause(s.period, s.account_ids, real_dates=True)
     choices = {item.label_norm: item.category_id for item in body.items}
     classified = 0
     with _one_at_a_time, conn:          # valide si tout réussit, annule sinon

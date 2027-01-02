@@ -74,7 +74,7 @@ def _internal_transfers_by_month(conn: sqlite3.Connection, s: Scope) -> dict[str
         return {}
     where, params = scope_clause(s.period, s.account_ids)
     return dict(conn.execute(
-        f"SELECT substr(t.op_date, 1, 7), SUM({SIGNED_AMOUNT['savings']}) {ANALYSIS_FROM} "
+        f"SELECT substr(t.budget_date, 1, 7), SUM({SIGNED_AMOUNT['savings']}) {ANALYSIS_FROM} "
         f"WHERE {where} AND {PAIRED_UNCLASSIFIED} GROUP BY 1", params).fetchall())
 
 
@@ -140,7 +140,7 @@ def detail(category_id: int, conn: Conn, s: Annotated[Scope, Depends(scope)]):
     where += " AND (t.category_id = ? OR c.parent_id = ?)"
     params += [category_id, category_id]
     per_month = dict(conn.execute(
-        f"""SELECT substr(t.op_date, 1, 7), SUM({SIGNED_AMOUNT[kind]})
+        f"""SELECT substr(t.budget_date, 1, 7), SUM({SIGNED_AMOUNT[kind]})
             FROM transactions t JOIN accounts a ON a.id = t.account_id
             JOIN categories c ON c.id = t.category_id
             WHERE {where} GROUP BY 1""", params).fetchall())

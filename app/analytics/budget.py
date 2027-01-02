@@ -115,10 +115,12 @@ class Targets:
 
 class Spend:
     """Dépenses par catégorie racine (None : débits à classer) et par jour, sur [start, end] ; dates de la première et
-    de la dernière opération, et dernier jour que les données couvrent (`until`)."""
+    de la dernière opération, et dernier jour que les données couvrent (`until`). `moved` : la part des dépenses datées
+    d'un autre mois, mais comptées dans celui-ci."""
 
     def __init__(self, conn: sqlite3.Connection, start: date, end: date, account_ids: list[int] | None):
         self.days: dict[tuple[int | None, str], list[int]] = {}
+        self.moved: dict[tuple[int | None, str], list[int]] = {}
         self.first: str | None = None
         self.last: str | None = None
         self.until: date | None = None
@@ -126,16 +128,17 @@ class Spend:
             return
         where, params = scope_clause(Period(start, end), account_ids)
         rows = conn.execute(
-            f"""SELECT CASE WHEN c.kind = 'expense' THEN COALESCE(c.parent_id, c.id) END, t.op_date,
-                       SUM(-t.amount_cents)
+            f"""SELECT CASE WHEN c.kind = 'expense' THEN COALESCE(c.parent_id, c.id) END, t.budget_date,
+                       SUM(-t.amount_cents), t.moved_to IS NOT NULL
                 {ANALYSIS_FROM}
                 WHERE {where} AND (c.kind = 'expense'
                       OR (t.category_id IS NULL AND ({EFFECTIVE_KIND}) IS NULL AND t.amount_cents < 0))
-                GROUP BY 1, 2""", params).fetchall()
-        for cat, day, cents in rows:
-            self.days.setdefault((cat, day[:7]), [0] * 32)[int(day[8:10])] += cents
+                GROUP BY 1, 2, 4""", params).fetchall()
+        for cat, day, cents, moved in rows:
+            for table in (self.days, self.moved) if moved else (self.days,):
+                table.setdefault((cat, day[:7]), [0] * 32)[int(day[8:10])] += cents
         everything = Period(date(1, 1, 1), date(9999, 12, 31))
-        where, params = scope_clause(everything, account_ids)
+        where, params = scope_clause(everything, account_ids, real_dates=True)
         self.first, self.last = conn.execute(
             f"SELECT MIN(t.op_date), MAX(t.op_date) {ANALYSIS_FROM} WHERE {where}", params).fetchone()
         until = max(filter(None, (self.last, last_covered(conn, account_ids))), default=None)
@@ -144,6 +147,10 @@ class Spend:
     def window(self, cat: int | None, month: str, d1: int, d2: int) -> int:
         days = self.days.get((cat, month))
         return 0 if days is None or d1 > d2 else sum(days[d1:d2 + 1])
+
+    def moved_in(self, cat: int | None, month: str, d1: int = 1, d2: int = 31) -> int:
+        """Dépenses payées un autre mois et comptées du jour d1 au jour d2 de celui-ci."""
+        return sum(self.moved.get((cat, month), ())[d1:d2 + 1])
 
     def month(self, cat: int | None, month: str) -> int:
         days = self.days.get((cat, month))
@@ -215,6 +222,15 @@ class Habits:
             return 0.0
         return sum(self._window(cat, m, target_month, d1, d2) for m in self.months) / len(self.months)
 
+    def left(self, cat, target_month: str, d1: int, d2: int) -> float | None:
+        """Dépense encore attendue du jour d1 au jour d2, None sans habitudes. Ce qui a été payé un autre mois mais
+        compté dans celui-ci (loyer viré la veille du 1er) n'est plus attendu."""
+        usual = self.typical(cat, target_month, d1, d2)
+        paid = self.spend.moved_in(cat, target_month)
+        if usual is None or paid <= 0:
+            return usual
+        return min(usual, max(self.typical(cat, target_month, 1, _days_in(target_month)) - paid, 0))
+
 
 # --- Suivi --------------------------------------------------------------------------------------
 
@@ -262,10 +278,12 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
                 months_tracked += 1
             if in_progress:
                 if monthly is not None and mp.start <= known:
-                    elapsed = habits.share(cid, mk, mp.start.day, min(mp.end, known).day)
-                    expected = (expected or 0) + monthly * elapsed
+                    until = min(mp.end, known).day
+                    # Compté dans ce mois par l'utilisateur : attendu dès maintenant, pas en avance.
+                    paid = min(spend.moved_in(cid, mk, mp.start.day, until), monthly)
+                    expected = (expected or 0) + max(monthly * habits.share(cid, mk, mp.start.day, until), paid)
                 if mp.end > known:
-                    left = habits.typical(cid, mk, max(mp.start, known + timedelta(days=1)).day, mp.end.day)
+                    left = habits.left(cid, mk, max(mp.start, known + timedelta(days=1)).day, mp.end.day)
                     remaining = None if left is None else (remaining or 0) + left
                     if monthly is not None:
                         left_tracked += left or 0

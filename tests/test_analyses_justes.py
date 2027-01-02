@@ -154,13 +154,15 @@ def test_a_category_named_like_the_unclassified_line_is_added_to_it(conn):
 
 @pytest.mark.parametrize("accounts", [None, [1], [1, 2]])
 @pytest.mark.parametrize("mirrors", [False, True])
-def test_scoped_queries_are_read_by_date(conn, accounts, mirrors):
+@pytest.mark.parametrize("real_dates, index", [(False, "idx_transactions_budget_date"),
+                                               (True, "idx_transactions_op_date")])
+def test_scoped_queries_are_read_by_date(conn, accounts, mirrors, real_dates, index):
     """Sans statistiques, SQLite prendrait l'index des jambes miroir ou celui des comptes et relirait tout
     l'historique pour un seul mois."""
-    where, params = scope_clause(month(2025, 1), accounts, include_mirrors=mirrors)
+    where, params = scope_clause(month(2025, 1), accounts, include_mirrors=mirrors, real_dates=real_dates)
     plan = [row[3] for row in conn.execute(
         f"EXPLAIN QUERY PLAN SELECT SUM(t.amount_cents) {ANALYSIS_FROM} WHERE {where}", params)]
-    assert any("idx_transactions_op_date" in step for step in plan), plan
+    assert any(index in step for step in plan), plan
 
 
 # --- Dépenses récurrentes : prix actuel --------------------------------------------------------------------

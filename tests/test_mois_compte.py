@@ -1,18 +1,24 @@
 """Mois de prise en compte : une opération comptée dans un autre mois que celui de sa date, qui ne change jamais
 (données fictives)."""
 import re
-from datetime import date
-from importlib import resources
-from pathlib import Path
 import sqlite3
+from datetime import date
+from decimal import Decimal
+from importlib import resources
 
 import pytest
 
+from app.analytics import budget, flows, subscriptions, yearly
+from app.analytics.periods import Period
+from app.analytics.recurring import recurring
+from app.analytics.totals import ANALYSIS_FROM, by_category, data_range, monthly_series, scope_clause, totals
 from app.classify.pipeline import on_new_transactions, reclassify
 from app.importer.creditmutuel import CreditMutuelParser
 from app.importer.service import delete_document, import_pdf, reanalyse_all
 from app.store import repo
 from app.store.db import SCHEMA_VERSION, connect
+from app.tabs import epargne
+from app.tabs._params import Scope
 from pdfgen import FSection, FTx, make_statement
 
 CC = "C/C EUROCOMPTE TEST N° 00000000001 en euros (GD)"
@@ -171,3 +177,129 @@ def test_the_month_survives_a_label_read_differently(imported):
     assert c.execute("SELECT tx_key FROM month_overrides").fetchall() != before
     assert _beta(c) == [("2024-03-30", "2024-04-01")]
     assert all(s.orphaned_overrides == 0 for s in report.sections)
+
+
+# --- Analyses ----------------------------------------------------------------------------------------------
+# Loyer de 650 € le 5 de chaque mois de juillet à décembre 2026, celui de janvier viré le 30 décembre ; salaire de
+# 2 000 € le 3. Nous sommes le 2 janvier 2027 : aucune opération n'est encore datée de janvier.
+
+TODAY = date(2027, 1, 2)
+DECEMBER = Period(date(2026, 12, 1), date(2026, 12, 31))
+JANUARY = Period(date(2027, 1, 1), date(2027, 1, 31))
+YEAR = Period(date(2027, 1, 1), date(2027, 12, 31))
+RENT = Decimal("650.00")
+
+
+@pytest.fixture
+def rent(conn):
+    """Identifiant du loyer de janvier, payé le 30 décembre."""
+    for m in range(7, 13):
+        tx(conn, f"2026-{m:02d}-05", -65000)
+        tx(conn, f"2026-{m:02d}-03", 200000, "VIR SALAIRE")
+    early = tx(conn, "2026-12-30", -65000)
+    conn.execute("UPDATE transactions SET manual = 1, classified_by = 'manual', category_id = CASE WHEN amount_cents < 0 "
+                 "THEN 6 ELSE 1 END")
+    return early
+
+
+def test_monthly_totals_follow_the_chosen_month(conn, rent):
+    assert totals(conn, DECEMBER, None).expenses == 2 * RENT and totals(conn, JANUARY, None).expenses == 0
+    repo.set_counted_month(conn, rent, "2027-01")
+    assert totals(conn, DECEMBER, None).expenses == totals(conn, JANUARY, None).expenses == RENT
+    assert by_category(conn, JANUARY, None, "expense", "parent") == [(6, "Logement", RENT)]
+    both = monthly_series(conn, Period(DECEMBER.start, JANUARY.end), None)
+    assert [(m["month"], m["expenses"]) for m in both] == [("2026-12", RENT), ("2027-01", RENT)]
+
+
+def test_the_rent_is_recurring_up_to_the_chosen_month(conn, rent):
+    repo.set_counted_month(conn, rent, "2027-01")
+    [found] = recurring(conn, Period(date(2026, 7, 1), JANUARY.end), None)
+    assert found["last_month"] == "2027-01" and found["current_amount"] == RENT
+
+
+def _target(conn):
+    conn.execute("INSERT INTO budget_targets VALUES (6, '2026-01', 70000, 'x')")
+
+
+def _housing(conn, p, today=TODAY):
+    return next(r for r in budget.summary(conn, p, None, today)["rows"] if r["id"] == 6)
+
+
+def test_a_rent_paid_in_advance_is_neither_early_nor_counted_twice(conn, rent):
+    """Le loyer part d'habitude le 5 : compté le 1er, il ne met pas le budget « à surveiller » et n'est plus attendu."""
+    _target(conn)
+    repo.set_counted_month(conn, rent, "2027-01")
+    january = _housing(conn, JANUARY)
+    assert (january["spent"], january["projection"], january["status"]) == (65000, 65000, "ok")
+    december = _housing(conn, DECEMBER)
+    assert (december["spent"], december["status"]) == (65000, "ok")
+
+
+def test_the_projection_still_expects_the_other_costs_of_the_month(conn, rent):
+    for m in range(7, 13):
+        t = tx(conn, f"2026-{m:02d}-10", -2000, "PRLV ASSURANCE")
+        conn.execute("UPDATE transactions SET category_id = 6, manual = 1, classified_by = 'manual' WHERE id = ?", (t,))
+    repo.set_counted_month(conn, rent, "2027-01")
+    assert _housing(conn, JANUARY)["projection"] == 67000
+    tx(conn, "2027-01-07", 200000, "VIR SALAIRE")
+    assert _housing(conn, JANUARY, date(2027, 1, 7))["projection"] == 67000        # le 5 est passé
+    assert _housing(conn, JANUARY, date(2027, 1, 11))["projection"] == 65000
+
+
+def test_a_month_to_come_already_paid_is_not_expected_again(conn, rent):
+    """Compté en février alors que nous sommes en janvier : la projection de l'année attend encore onze loyers."""
+    repo.set_counted_month(conn, rent, "2027-02")
+    assert _housing(conn, YEAR)["projection"] == 12 * 65000
+
+
+def test_analyses_show_a_month_whose_only_operation_was_paid_before(conn, rent):
+    repo.set_counted_month(conn, rent, "2027-01")
+    january = flows.summary(conn, JANUARY, None, TODAY)
+    assert [(i["name"], i["amount"]) for i in january["flow"]["targets"]] == [("Logement", 65000)]
+    assert [r["amount"] for r in january["breakdown"]] == [65000]
+    december = flows.summary(conn, DECEMBER, None, TODAY)
+    assert [r["amount"] for r in december["breakdown"]] == [65000]
+    assert sum(a or 0 for a in december["calendar"]["amounts"]) == 65000
+    assert december["rhythm"]["spent"] == 65000
+
+
+def test_the_pace_of_the_month_counts_the_rent_once(conn, rent):
+    repo.set_counted_month(conn, rent, "2027-01")
+    tx(conn, "2027-01-02", 100, "VIR DIVERS")
+    january = flows.summary(conn, JANUARY, None, TODAY)
+    assert january["calendar"]["amounts"][0] == 65000
+    assert (january["rhythm"]["spent"], january["rhythm"]["projection"]) == (65000, 65000)
+
+
+def test_yearly_review_moves_the_rent_but_tells_its_real_day(conn, rent):
+    assert yearly.review(conn, 2026, None, TODAY)["totals"]["expenses"] == 7 * 65000
+    repo.set_counted_month(conn, rent, "2027-01")
+    assert yearly.review(conn, 2026, None, TODAY)["totals"]["expenses"] == 6 * 65000
+    tx(conn, "2027-01-02", 100, "VIR DIVERS")
+    conn.execute("UPDATE transactions SET label_norm = 'AGENCE', label = 'AGENCE' WHERE id = ?", (rent,))
+    year = yearly.review(conn, 2027, None, TODAY)
+    assert year["totals"]["expenses"] == 65000
+    assert year["facts"]["largest"]["date"] == "2026-12-30"
+
+
+def test_subscriptions_statements_and_taxes_keep_the_real_date(conn, rent):
+    before = subscriptions.summary(conn, None, TODAY), data_range(conn)
+    repo.set_counted_month(conn, rent, "2027-01")
+    assert (subscriptions.summary(conn, None, TODAY), data_range(conn)) == before
+    where, params = scope_clause(DECEMBER, None, real_dates=True)
+    assert conn.execute(f"SELECT COUNT(*) {ANALYSIS_FROM} WHERE {where}", params).fetchone()[0] == 3
+
+
+def test_data_range_reaches_an_operation_counted_before_all_the_others(conn, rent):
+    first = conn.execute("SELECT MIN(id) FROM transactions").fetchone()[0]
+    repo.set_counted_month(conn, first, "2026-06")
+    assert data_range(conn) == Period(date(2026, 6, 30), date(2026, 12, 30))
+
+
+def test_savings_flows_follow_the_chosen_month_but_not_the_holdings(conn, rent):
+    saved = tx(conn, "2026-12-30", -10000, "VIR LIVRET")
+    conn.execute("UPDATE transactions SET category_id = 4, manual = 1, classified_by = 'manual' WHERE id = ?", (saved,))
+    repo.set_counted_month(conn, saved, "2027-01")
+    flow = epargne.summary(conn, Scope(JANUARY, None, None))
+    assert [(m["month"], m["net"]) for m in flow["monthly"]] == [("2027-01", "100.00")]
+    assert epargne.summary(conn, Scope(DECEMBER, None, None))["total"]["net"] == "0.00"

@@ -58,7 +58,7 @@ def summary(conn: Annotated[sqlite3.Connection, Depends(get_conn)], s: Annotated
     destinations.sort(key=lambda d: (-d["net"], d["name"]))
 
     per_month = dict(conn.execute(
-        f"""SELECT substr(t.op_date, 1, 7), SUM({SIGNED})
+        f"""SELECT substr(t.budget_date, 1, 7), SUM({SIGNED})
             {ANALYSIS_FROM}
             WHERE {where} AND {IS_SAVINGS} GROUP BY 1""", params).fetchall())
     monthly, cumulative = [], 0

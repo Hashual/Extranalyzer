@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends
 
 from app.analytics.periods import Period, previous_period
 from app.analytics.recurring import recurring
-from app.analytics.totals import by_category, category_rank, monthly_series, top_increases, totals
+from app.analytics.totals import by_category, category_rank, data_range, monthly_series, top_increases, totals
 from app.deps import get_conn
 from app.tabs._params import Scope, scope
 from app.tabs.registry import Tab
@@ -17,11 +17,6 @@ from app.web_json import to_jsonable
 router = APIRouter()
 
 TREND_MONTHS = 12
-
-
-def _data_range(conn: sqlite3.Connection) -> Period | None:
-    low, high = conn.execute("SELECT MIN(op_date), MAX(op_date) FROM transactions").fetchone()
-    return None if low is None else Period(date.fromisoformat(low), date.fromisoformat(high))
 
 
 def _trend_period(p: Period, data: Period) -> Period:
@@ -36,7 +31,7 @@ def _trend_period(p: Period, data: Period) -> Period:
 def summary(conn: Annotated[sqlite3.Connection, Depends(get_conn)], s: Annotated[Scope, Depends(scope)]):
     p, accounts = s.period, s.account_ids
     reference = s.compare or previous_period(p)     # les hausses se mesurent toujours par rapport à une période
-    data = _data_range(conn)
+    data = data_range(conn)
     return to_jsonable({
         "totals": asdict(totals(conn, p, accounts)),
         "compare_totals": None if s.compare is None else asdict(totals(conn, s.compare, accounts)),
@@ -44,7 +39,7 @@ def summary(conn: Annotated[sqlite3.Connection, Depends(get_conn)], s: Annotated
                         for cid, name, amount in by_category(conn, p, accounts, "expense", "parent")],
         "monthly": monthly_series(conn, p, accounts),
         "trend": [] if data is None else monthly_series(conn, _trend_period(p, data), accounts),
-        "category_rank": [] if data is None else [name for _, name in category_rank(conn, data, accounts)],
+        "category_rank": [] if data is None else [name for _, name in category_rank(conn, Period(date.min, date.max), accounts)],
         "data_from": None if data is None else data.start,
         "top_increases": [{"name": name, "increase": delta}
                           for name, delta in top_increases(conn, p, reference, accounts)],

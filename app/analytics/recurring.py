@@ -80,7 +80,7 @@ def recurring(
         return []
     where, params = scope_clause(p, account_ids)
     sql = f"""
-        SELECT t.label_norm, substr(t.op_date, 1, 7), -SUM(t.amount_cents), COUNT(*)
+        SELECT t.label_norm, substr(t.budget_date, 1, 7), -SUM(t.amount_cents), COUNT(*)
         {ANALYSIS_FROM}
         WHERE {where} AND t.amount_cents < 0
           AND ({EFFECTIVE_KIND}) IS NOT 'savings'
