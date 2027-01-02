@@ -72,8 +72,8 @@ function summary(data, params, search) {
     el("p", {}, el("strong", { text: `${data.total} opération${data.total > 1 ? "s" : ""}` }),
       Number(data.debits) ? amount(data.debits, kind(data.debit_kinds, "expense")) : null,
       Number(data.credits) ? amount(data.credits, kind(data.credit_kinds, "income")) : null,
-      data.elsewhere ? el("span", { className: "muted", text: data.elsewhere > 1
-        ? `hors ${data.elsewhere} comptées dans un autre mois` : "hors 1 comptée dans un autre mois" }) : null),
+      data.elsewhere ? el("span", { className: "muted", text:
+        `dont ${data.elsewhere} ${data.elsewhere > 1 ? "comptées" : "comptée"} dans un autre mois (hors total)` }) : null),
     data.total ? el("a", { className: "button", href: exportUrl(),
       on: { click: (event) => { event.currentTarget.href = exportUrl(); } },
       attrs: { download: "" }, title: "Télécharger toute la liste filtrée pour un tableur" },

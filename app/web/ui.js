@@ -317,10 +317,12 @@ export function transactionsTable(rows, { categories, accounts, reclass, countIn
       labelCell.append(el("span", { className: "tag auto", text: `auto ${score(tx.confidence)}`,
                                     title: tx.suggestion_reason || "" }));
     }
-    labelCell.append(monthControl(tx, countIn, error) || "");
+    // À côté de la date tant que l'opération y compte ; le mois choisi se lit ensuite avec le libellé.
+    const dateCell = el("td", { className: "date", text: formatDate(tx.op_date) });
+    (tx.counted_month ? labelCell : dateCell).append(monthControl(tx, countIn, error) || "");
     if (tx.elsewhere) labelCell.append(visuallyHidden(", hors des totaux de cette période"));
     body.append(el("tr", { className: tx.elsewhere ? "elsewhere" : "" },
-      el("td", { className: "date", text: formatDate(tx.op_date) }),
+      dateCell,
       labelCell,
       el("td", { className: "account", text: accountLabel.get(tx.account_id) || `#${tx.account_id}` }),
       el("td", { className: "num" }, amount(tx.amount, kindOf.get(tx.category_id) || signKind(tx.amount))),
