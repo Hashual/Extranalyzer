@@ -436,7 +436,7 @@ def test_transactions_list_shape_and_default_sort(env):
                      "amount": "50.00", "account_id": 1, "category_id": cat["Épargne/Livret Bleu"],
                      "category_name": "Livret Bleu", "manual": True, "mirror": False,
                      "classified_by": "manual", "confidence": None, "suggestion_reason": None,
-                     "receipt_id": None}
+                     "receipt_id": None, "counted_month": None, "elsewhere": False}
     dates = [i["op_date"] for i in page["items"]]
     assert dates == sorted(dates, reverse=True)
 
@@ -1222,11 +1222,11 @@ def test_transactions_csv_export(env):
     text = r.content.decode("utf-8-sig")
     assert r.content.startswith(b"\xef\xbb\xbf")
     lines = text.splitlines()
-    assert lines[0] == "Date;Libellé;Montant;Compte;Catégorie;Sous-catégorie;Classement"
+    assert lines[0] == "Date;Libellé;Montant;Compte;Catégorie;Sous-catégorie;Classement;Compté en"
     # Un libellé qui ressemble à une formule est neutralisé ; les montants restent des nombres.
     assert lines[1].startswith('2025-01-10;"\'=HYPERLINK(""x"";1)";-60,00;Courant fictif ••')
-    assert lines[2].endswith(";-40,00;Courant fictif ••A1;Transport;Train;manuel")
-    assert lines[3].endswith(";-10,00;Courant fictif ••A1;Transport;;manuel")
+    assert lines[2].endswith(";-40,00;Courant fictif ••A1;Transport;Train;manuel;2025-01")
+    assert lines[3].endswith(";-10,00;Courant fictif ••A1;Transport;;manuel;2025-01")
     assert len(lines) == 4
 
 

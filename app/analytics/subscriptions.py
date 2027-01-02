@@ -405,7 +405,7 @@ def _unusual(ops: list[Op], today: int, ignored: set[int]) -> list[tuple[Op, int
 def _load(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None):
     """Débits et crédits par libellé (hors épargne), crédits par compte et montant (remboursements compris) et bornes
     des opérations connues de chaque compte."""
-    where, params = scope_clause(p, account_ids, include_mirrors=True)
+    where, params = scope_clause(p, account_ids, include_mirrors=True, real_dates=True)
     # « + » : SQLite cherche par date. Il choisirait sinon l'index des jambes miroir et lirait toute la table.
     where += " AND +t.mirror_of IS NULL"
     rows = conn.execute(

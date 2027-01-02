@@ -8,11 +8,11 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
-from app.analytics.totals import scope_clause
 from app.deps import get_conn
 from app.importer.amounts import from_cents
 from app.tabs._params import Scope, scope
-from app.tabs._transactions import ROW_FROM, ROW_SELECT, ReclassBody, set_category, row_to_dict
+from app.tabs._transactions import (ROW_FROM, ROW_SELECT, MonthBody, ReclassBody, listed_clause, row_to_dict,
+                                    set_category, set_month)
 from app.tabs.registry import Tab
 from app.web_json import to_jsonable
 
@@ -25,7 +25,7 @@ ORDER_BY = {
 }
 
 Sort = Literal["date_desc", "date_asc", "amount_asc", "amount_desc"]
-CSV_HEADER = ["Date", "Libellé", "Montant", "Compte", "Catégorie", "Sous-catégorie", "Classement"]
+CSV_HEADER = ["Date", "Libellé", "Montant", "Compte", "Catégorie", "Sous-catégorie", "Classement", "Compté en"]
 CLASSIFIED = {"manual": "manuel", "rule": "règle", "model": "suggestion automatique", "pair": "virement interne"}
 
 router = APIRouter()
@@ -69,7 +69,7 @@ def _category_filter(raw: str | None) -> tuple[str, list]:
 def _filters(conn: Conn, s: Annotated[Scope, Depends(scope)], q: Annotated[str, Query(max_length=200)] = "",
              category: str | None = None) -> tuple[str, list]:
     """Clause WHERE commune à la liste et à l'export."""
-    where, params = scope_clause(s.period, s.account_ids, include_mirrors=True)
+    where, params = listed_clause(s.period, s.account_ids, include_mirrors=True)
     for clause, extra in (_category_filter(category), _search_filter(conn, q)):
         where += clause
         params += extra
@@ -80,20 +80,23 @@ Filters = Annotated[tuple[str, list], Depends(_filters)]
 
 
 @router.get("/list")
-def list_transactions(conn: Conn, filters: Filters, sort: Sort = "date_desc",
+def list_transactions(conn: Conn, filters: Filters, s: Annotated[Scope, Depends(scope)], sort: Sort = "date_desc",
                       page: Annotated[int, Query(ge=1, le=1_000_000)] = 1):
     where, params = filters
     # Les natures réunies dans chaque somme : l'interface la masque si l'une d'elles l'est.
-    total, debits, credits, debit_kinds, credit_kinds = conn.execute(
-        "SELECT COUNT(*), COALESCE(SUM(MIN(t.amount_cents, 0)), 0), COALESCE(SUM(MAX(t.amount_cents, 0)), 0), "
-        "GROUP_CONCAT(DISTINCT CASE WHEN t.amount_cents < 0 THEN COALESCE(c.kind, 'expense') END), "
-        "GROUP_CONCAT(DISTINCT CASE WHEN t.amount_cents > 0 THEN COALESCE(c.kind, 'income') END) "
-        f"{ROW_FROM} WHERE {where}", params).fetchone()
+    # Une opération comptée dans un autre mois est listée à sa date, mais n'entre pas dans les sommes.
+    total, elsewhere, debits, credits, debit_kinds, credit_kinds = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(NOT counted), 0), COALESCE(SUM(MIN(cents, 0)) FILTER (WHERE counted), 0), "
+        "COALESCE(SUM(MAX(cents, 0)) FILTER (WHERE counted), 0), "
+        "GROUP_CONCAT(DISTINCT CASE WHEN counted AND cents < 0 THEN COALESCE(kind, 'expense') END), "
+        "GROUP_CONCAT(DISTINCT CASE WHEN counted AND cents > 0 THEN COALESCE(kind, 'income') END) "
+        "FROM (SELECT t.amount_cents AS cents, c.kind AS kind, t.budget_date BETWEEN ? AND ? AS counted "
+        f"{ROW_FROM} WHERE {where})", [s.period.start.isoformat(), s.period.end.isoformat(), *params]).fetchone()
     pages = max(1, -(-total // PAGE_SIZE))
     page = min(page, pages)          # la liste a pu raccourcir depuis : autre période, opération reclassée
     rows = conn.execute(f"{ROW_SELECT} WHERE {where} ORDER BY {ORDER_BY[sort]} LIMIT ? OFFSET ?",
                         params + [PAGE_SIZE, (page - 1) * PAGE_SIZE]).fetchall()
-    return to_jsonable({"items": [row_to_dict(r) for r in rows], "total": total, "page": page,
+    return to_jsonable({"items": [row_to_dict(r, s.period) for r in rows], "total": total, "elsewhere": elsewhere, "page": page,
                         "pages": pages,
                         "debits": from_cents(debits), "credits": from_cents(credits),
                         "debit_kinds": sorted(debit_kinds.split(",")) if debit_kinds else [],
@@ -113,16 +116,16 @@ def export_csv(conn: Conn, filters: Filters, s: Annotated[Scope, Depends(scope)]
     where, params = filters
     rows = conn.execute(f"""
         SELECT t.op_date, t.label, t.amount_cents, a.label, a.number, COALESCE(p.name, c.name),
-               CASE WHEN p.id IS NOT NULL THEN c.name END, t.classified_by
+               CASE WHEN p.id IS NOT NULL THEN c.name END, t.classified_by, substr(t.budget_date, 1, 7)
         {ROW_FROM} LEFT JOIN categories p ON p.id = c.parent_id
         WHERE {where} ORDER BY {ORDER_BY[sort]}""", params)
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";")
     writer.writerow(CSV_HEADER)
-    for day, label, cents, account, number, category, child, by in rows:
+    for day, label, cents, account, number, category, child, by, month in rows:
         writer.writerow([day, _csv_text(label), str(from_cents(cents)).replace(".", ","),
                          _csv_text(f"{account} ••{number[-4:]}"), _csv_text(category or "À classer"), _csv_text(child),
-                         CLASSIFIED.get(by, "")])
+                         CLASSIFIED.get(by, ""), month])
     name = f"extranalyzer_{s.period.start}_{s.period.end}.csv"
     return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -131,6 +134,11 @@ def export_csv(conn: Conn, filters: Filters, s: Annotated[Scope, Depends(scope)]
 @router.post("/{tx_id}/category")
 def post_category(tx_id: int, body: ReclassBody, conn: Conn):
     return to_jsonable(set_category(conn, tx_id, body.category_id))
+
+
+@router.post("/{tx_id}/month")
+def post_month(tx_id: int, body: MonthBody, conn: Conn):
+    return to_jsonable(set_month(conn, tx_id, body.month))
 
 
 TAB = Tab("transactions", "Transactions", 30, router, group="operations")

@@ -6,7 +6,7 @@ from typing import TypeVar
 
 T = TypeVar("T")
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 BUSY_TIMEOUT_S = 30     # une écriture d'onglet attend la fin d'une ré-analyse au lieu d'échouer
 
 _MIGRATE_2_TO_3 = """
@@ -358,6 +358,20 @@ PRAGMA user_version = 16;
 COMMIT;
 """
 
+# 16 -> 17 : mois de prise en compte d'une opération
+_MIGRATE_16_TO_17 = """
+BEGIN;
+ALTER TABLE transactions ADD COLUMN moved_to TEXT NULL;
+ALTER TABLE transactions ADD COLUMN budget_date TEXT GENERATED ALWAYS AS (COALESCE(moved_to, op_date)) VIRTUAL;
+CREATE INDEX idx_transactions_budget_date ON transactions(budget_date);
+CREATE TABLE month_overrides (
+    tx_key TEXT PRIMARY KEY,
+    month TEXT NOT NULL CHECK(month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]')
+);
+PRAGMA user_version = 17;
+COMMIT;
+"""
+
 
 def _migrate_13_to_14(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys=OFF")     # sans effet dans une transaction : donc avant le script
@@ -440,6 +454,9 @@ def connect(path: Path, *, check_same_thread: bool = True) -> sqlite3.Connection
             version = 15
         if version == 15:   # 15 -> 16 : historique Kraken importé
             conn.executescript(_MIGRATE_15_TO_16)
+            version = 16
+        if version == 16:   # 16 -> 17 : mois de prise en compte
+            conn.executescript(_MIGRATE_16_TO_17)
     except Exception:
         if conn.in_transaction:
             conn.rollback()

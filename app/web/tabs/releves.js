@@ -18,7 +18,7 @@ let lastReports = null;      // résultat de la dernière ré-analyse, affiché 
 let lastNotice = null;       // compte rendu d'une action ({ kind, lines }), affiché une fois
 
 function orphanedNote(n) {
-  return n > 0 ? `${n} reclassement(s) manuel(s) sans opération correspondante (à refaire)` : "";
+  return n > 0 ? `${n} choix manuel(s), de catégorie ou de mois, sans opération correspondante (à refaire)` : "";
 }
 
 function account(s) {

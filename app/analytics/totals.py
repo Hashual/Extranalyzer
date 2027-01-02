@@ -1,6 +1,7 @@
 import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import Literal
 
@@ -52,13 +53,26 @@ def unclassified_count(conn: sqlite3.Connection) -> int:
         "SELECT COUNT(*) FROM transactions WHERE category_id IS NULL AND mirror_of IS NULL").fetchone()[0]
 
 
-def scope_clause(p: Period, account_ids: list[int] | None, include_mirrors: bool = False) -> tuple[str, list]:
+def data_range(conn: sqlite3.Connection) -> Period | None:
+    """De la première à la dernière opération, tous comptes ; plus tôt si une opération est comptée avant toutes les
+    autres, mais jamais plus tard : un loyer payé d'avance ne veut pas dire que le mois suivant est connu."""
+    low, high, counted = conn.execute("SELECT (SELECT MIN(op_date) FROM transactions), "
+                                      "(SELECT MAX(op_date) FROM transactions), "
+                                      "(SELECT MIN(budget_date) FROM transactions)").fetchone()
+    return None if low is None else Period(date.fromisoformat(min(low, counted)), date.fromisoformat(high))
+
+
+def scope_clause(p: Period, account_ids: list[int] | None, include_mirrors: bool = False,
+                 real_dates: bool = False) -> tuple[str, list]:
     """Clause WHERE commune sur `transactions t JOIN accounts a` : période, comptes
     (None -> comptes courants, [] -> rien) et, sauf `include_mirrors`, sans jambes miroir.
 
+    La période porte sur `budget_date`, donc sur le mois où l'utilisateur compte l'opération ; `real_dates` : sur la
+    date du relevé, pour ce qui décrit les faits (échéances, tickets, données connues) et non un budget.
+
     Les « + » laissent à SQLite le seul index des dates. Sans statistiques, il choisirait celui de `mirror_of` (presque
     toujours NULL) ou celui des comptes, et relirait tout l'historique pour un mois."""
-    clause = "t.op_date BETWEEN ? AND ?"
+    clause = f"{'t.op_date' if real_dates else 't.budget_date'} BETWEEN ? AND ?"
     params: list = [p.start.isoformat(), p.end.isoformat()]
     if not include_mirrors:
         clause += " AND +t.mirror_of IS NULL"
@@ -174,7 +188,7 @@ def monthly_series(
     if account_ids is None or account_ids:
         where, params = scope_clause(p, account_ids)
         rows = conn.execute(
-            f"""SELECT substr(t.op_date, 1, 7), ({EFFECTIVE_KIND}), t.amount_cents < 0, COALESCE(pc.name, c.name),
+            f"""SELECT substr(t.budget_date, 1, 7), ({EFFECTIVE_KIND}), t.amount_cents < 0, COALESCE(pc.name, c.name),
                        SUM(t.amount_cents), SUM({SIGNED_AMOUNT['savings']})
                 {ANALYSIS_FROM} LEFT JOIN categories pc ON pc.id = c.parent_id
                 WHERE {where} GROUP BY 1, 2, 3, 4""", params)

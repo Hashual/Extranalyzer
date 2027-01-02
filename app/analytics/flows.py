@@ -36,7 +36,7 @@ RECURRING_MONTHS = 12               # dépenses à échéance : reconnues sur un
 RATE_MONTHS = 60                    # mois affichés au plus dans le taux d'épargne
 RATE_TARGET = 0.2                   # repère usuel d'épargne
 
-_DATE_INDEX = "idx_transactions_op_date"
+_DATE_INDEX = "idx_transactions_budget_date"
 _EMPTY_FLOW = {"sources": [], "targets": [], "total": 0}
 
 # Nature d'une opération : son `kind` effectif ou, à classer, 'debit' ou 'credit' selon son signe.
@@ -67,12 +67,14 @@ def _analysis_from(p: Period) -> str:
     return ANALYSIS_FROM.replace("transactions t", f"transactions t {how}", 1)
 
 
-def _bounds(conn: sqlite3.Connection, account_ids: list[int] | None) -> tuple[date, date] | None:
-    """Dates de la première et de la dernière opération des comptes choisis."""
-    where, params = scope_clause(Period(date.min, date.max), account_ids)
-    found = [conn.execute(f"""SELECT t.op_date FROM transactions t INDEXED BY {_DATE_INDEX}
+def _bounds(conn: sqlite3.Connection, account_ids: list[int] | None, real_dates: bool) -> tuple[date, date] | None:
+    """Première et dernière opération des comptes choisis : dates des relevés (jusqu'où les données sont connues) ou
+    jours où elles sont comptées."""
+    where, params = scope_clause(Period(date.min, date.max), account_ids, real_dates=real_dates)
+    day = "op_date" if real_dates else "budget_date"
+    found = [conn.execute(f"""SELECT t.{day} FROM transactions t INDEXED BY idx_transactions_{day}
                               JOIN accounts a ON a.id = t.account_id
-                              WHERE {where} ORDER BY t.op_date {order} LIMIT 1""", params).fetchone()
+                              WHERE {where} ORDER BY t.{day} {order} LIMIT 1""", params).fetchone()
              for order in ("ASC", "DESC")]
     return None if found[0] is None else (date.fromisoformat(found[0][0]), date.fromisoformat(found[1][0]))
 
@@ -90,10 +92,10 @@ class _Operations:
         self.spent: dict[str, int] = defaultdict(int)          # dépense nette du jour
         self.count: dict[str, int] = defaultdict(int)          # opérations de dépense du jour
         for *row, count in conn.execute(
-                f"""SELECT MIN(t.op_date), {_NATURE}, t.category_id, SUM(t.amount_cents),
+                f"""SELECT MIN(t.budget_date), {_NATURE}, t.category_id, SUM(t.amount_cents),
                            SUM({SIGNED_AMOUNT['savings']}), COUNT(*)
                     {_analysis_from(p)} WHERE {where}
-                    GROUP BY CASE WHEN t.op_date >= ? THEN t.op_date ELSE substr(t.op_date, 1, 7) END, 2, 3""",
+                    GROUP BY CASE WHEN t.budget_date >= ? THEN t.budget_date ELSE substr(t.budget_date, 1, 7) END, 2, 3""",
                 [*params, daily_from.isoformat()]):
             self.rows.append(row)
             day, nature, _, amount, _ = row
@@ -219,7 +221,14 @@ def _flow(nets: dict, categories: _Categories, breakdown: list[dict]) -> dict:
 
 # --- Rythme du mois ----------------------------------------------------------------------------------
 
-def _rhythm(ops: _Operations, first: date, last: date, as_of: date, in_progress: bool) -> dict:
+def _paid_before(conn: sqlite3.Connection, month: Period, account_ids: list[int] | None) -> int:
+    """Dépenses de `month` déjà payées un autre mois (loyer viré la veille du 1er)."""
+    where, params = scope_clause(month, account_ids)
+    return conn.execute(f"SELECT COALESCE(-SUM(t.amount_cents), 0) {ANALYSIS_FROM} WHERE {where} "
+                        f"AND t.moved_to IS NOT NULL AND {_NATURE} IN ('expense', 'debit')", params).fetchone()[0]
+
+
+def _rhythm(ops: _Operations, first: date, last: date, as_of: date, in_progress: bool, paid_before: int) -> dict:
     """Dépense cumulée du mois de `as_of`, face au mois précédent et à la moyenne des mois d'avant.
 
     La fin d'un mois court se compare à la fin des mois longs : au dernier jour, la moyenne est celle des totaux.
@@ -236,7 +245,8 @@ def _rhythm(ops: _Operations, first: date, last: date, as_of: date, in_progress:
                          / len(history)) for day in range(1, size + 1)]
         usual = average[as_of.day - 1]
         if in_progress and as_of.day < size:
-            projection = current[-1] + average[-1] - usual
+            left = average[-1] - usual                  # … moins ce qui n'est plus attendu, car payé un autre mois
+            projection = current[-1] + (min(left, max(average[-1] - paid_before, 0)) if paid_before > 0 else left)
     previous = _shift_month(month, -1)
     return {"month": _month_key(month), "as_of": as_of, "in_progress": in_progress,
             "previous_month": _month_key(previous), "history_months": [_month_key(m) for m in history],
@@ -289,7 +299,7 @@ def _scheduled(conn: sqlite3.Connection, p: Period, shown: Period,
     where, params = scope_clause(p, account_ids)
     per_label: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
     for label, day, cents, debits in conn.execute(
-            f"""SELECT t.label_norm, t.op_date, -SUM(t.amount_cents), SUM(t.amount_cents < 0)
+            f"""SELECT t.label_norm, t.budget_date, -SUM(t.amount_cents), SUM(t.amount_cents < 0)
                 {_analysis_from(p)}
                 WHERE {where} AND t.label_norm IN (SELECT value FROM json_each(?))
                   AND {_NATURE} IN ('expense', 'debit') GROUP BY 1, 2 ORDER BY 1, 2""",
@@ -349,11 +359,14 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
     """Données des six cartes de l'onglet Analyses ; None pour celles que la période ne permet pas de calculer."""
     result = {"today": today, "flow": _EMPTY_FLOW, "rhythm": None, "calendar": None, "weekdays": None, "breakdown": [],
               "savings_rate": _savings_rate({})}
-    bounds = None if account_ids is not None and not account_ids else _bounds(conn, account_ids)
-    if bounds is None or p.start > bounds[1]:
+    bounds = None if account_ids is not None and not account_ids else _bounds(conn, account_ids, real_dates=True)
+    if bounds is None:
         return result
     first, last = bounds
-    span = Period(max(p.start, first), min(p.end, last))                         # opérations de la période
+    history = Period(*_bounds(conn, account_ids, real_dates=False))
+    if p.start > max(last, history.end):
+        return result
+    span = Period(max(p.start, history.start), min(p.end, history.end))          # opérations comptées dans la période
     # Dernier mois de données, en cours ou non : s'il s'arrête trop tôt (même tolérance que l'onglet Budget), les jours
     # d'après sont inconnus.
     until = max(last, date.fromisoformat(last_covered(conn, account_ids) or last.isoformat()))
@@ -368,7 +381,7 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
     recent_from = _shift_month(covered.end, 1 - HABIT_MONTHS)
     ops = _Operations(conn, Period(since, max(span.end, covered.end)), account_ids, recent_from)
     if span.start <= span.end:
-        categories, nets = _Categories(conn, Period(first, last), account_ids), ops.by_category(span)
+        categories, nets = _Categories(conn, history, account_ids), ops.by_category(span)
         breakdown = _breakdown(nets, categories)
         result.update(breakdown=breakdown, flow=_flow(nets, categories, breakdown),
                       savings_rate=_savings_rate(ops.by_month(span)))
@@ -379,8 +392,10 @@ def summary(conn: sqlite3.Connection, p: Period, account_ids: list[int] | None, 
         ahead = _shift_month(covered.end, RECURRING_MONTHS) - timedelta(days=1)
         habits = Period(min(recent.start, _shift_month(covered.end, -RECURRING_MONTHS)),
                         max(covered.end, min(last, ahead)))
+        month = Period(covered.end.replace(day=1), _month_end(covered.end))
         rhythm = _rhythm(ops, first, last, covered.end,
-                         covered.end == known and _month_key(known) == _month_key(today))
+                         covered.end == known and _month_key(known) == _month_key(today),
+                         _paid_before(conn, month, account_ids))
         rhythm["stale"] = stale and covered.end == known
         result.update(rhythm=rhythm, calendar=_calendar(ops, p, covered),
                       weekdays=_weekdays(ops, recent, *_scheduled(conn, habits, recent, account_ids)))

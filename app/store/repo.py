@@ -1,5 +1,8 @@
+import calendar
+import re
 import sqlite3
 import unicodedata
+from datetime import date
 
 
 def fold(text: str) -> str:
@@ -175,6 +178,73 @@ def move_manual_overrides(conn: sqlite3.Connection, moves: dict[str, str]) -> in
     return len(categories) - len(pending)
 
 
+# --- Mois de prise en compte (`month_overrides` ; `transactions.moved_to` en est dérivé) ---
+
+MAX_MONTH_SHIFT = 12
+_MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
+
+
+def moved_date(op_date: str, month: str | None) -> str | None:
+    """Jour de `month` (« AAAA-MM ») le plus proche de `op_date` : le 1er s'il vient après, le dernier s'il vient avant.
+    None si l'opération compte dans le mois de sa date."""
+    if month is None or month == op_date[:7]:
+        return None
+    last = calendar.monthrange(int(month[:4]), int(month[5:]))[1]
+    return f"{month}-{1 if month > op_date[:7] else last:02d}"
+
+
+def set_counted_month(conn: sqlite3.Connection, tx_id: int, month: str | None) -> None:
+    """Compte l'opération dans `month` (None, ou le mois de sa date : annule). ValueError si le mois est invalide ou à
+    plus de MAX_MONTH_SHIFT mois de la date, ou si l'opération est la jambe miroir d'un virement interne."""
+    row = conn.execute("SELECT tx_key, op_date, mirror_of FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"transaction {tx_id} introuvable")
+    key, op_date, mirror_of = row
+    if mirror_of is not None:
+        raise ValueError("cette opération suit le virement interne dont elle est l'autre côté : c'est lui qu'il faut "
+                         "compter dans un autre mois")
+    if month is not None:
+        if not _MONTH.fullmatch(month):
+            raise ValueError("mois attendu au format AAAA-MM")
+        day = date.fromisoformat(op_date)
+        if abs((int(month[:4]) - day.year) * 12 + int(month[5:]) - day.month) > MAX_MONTH_SHIFT:
+            raise ValueError(f"le mois choisi doit être à {MAX_MONTH_SHIFT} mois au plus de la date de l'opération")
+    if month is None or month == op_date[:7]:
+        conn.execute("DELETE FROM month_overrides WHERE tx_key = ?", (key,))
+    else:
+        conn.execute("INSERT INTO month_overrides(tx_key, month) VALUES (?, ?) "
+                     "ON CONFLICT(tx_key) DO UPDATE SET month = excluded.month", (key, month))
+    refresh_moved(conn)
+
+
+def refresh_moved(conn: sqlite3.Connection) -> None:
+    """Aligne `moved_to` sur les mois choisis ; une jambe miroir suit sa source. N'écrit que ce qui change."""
+    rows = conn.execute(
+        "SELECT t.id, t.op_date, t.moved_to, o.month FROM transactions t "
+        "LEFT JOIN transactions s ON s.id = t.mirror_of "
+        "LEFT JOIN month_overrides o ON o.tx_key = COALESCE(s.tx_key, t.tx_key) "
+        "WHERE t.moved_to IS NOT NULL OR o.month IS NOT NULL").fetchall()
+    changes = [(new, tx_id) for tx_id, op_date, current, month in rows
+               if (new := moved_date(op_date, month)) != current]
+    conn.executemany("UPDATE transactions SET moved_to = ? WHERE id = ?", changes)
+
+
+def month_override_keys(conn: sqlite3.Connection, tx_keys: list[str]) -> set[str]:
+    """Parmi `tx_keys`, ceux que l'utilisateur compte dans un autre mois."""
+    found: set[str] = set()
+    for start in range(0, len(tx_keys), 500):
+        chunk = tx_keys[start:start + 500]
+        found.update(r[0] for r in conn.execute(
+            f"SELECT tx_key FROM month_overrides WHERE tx_key IN ({','.join('?' * len(chunk))})", chunk))
+    return found
+
+
+def move_month_overrides(conn: sqlite3.Connection, moves: dict[str, str]) -> None:
+    """Reporte le mois choisi de l'ancienne identité (clé) sur la nouvelle (valeur), supposée libre."""
+    conn.executemany("UPDATE OR IGNORE month_overrides SET tx_key = ? WHERE tx_key = ?",
+                     [(new, old) for old, new in moves.items()])
+
+
 def receipt_linked_keys(conn: sqlite3.Connection, tx_keys: list[str]) -> set[str]:
     """Parmi `tx_keys`, ceux qu'un ticket de caisse relie (lien auto ou manuel, même cassé)."""
     found: set[str] = set()
@@ -233,16 +303,18 @@ def list_document_sections(conn: sqlite3.Connection, document_id: int) -> list[t
 def insert_transaction(conn: sqlite3.Connection, section_id: int | None, account_id: int, tx_key: str,
                        op_date: str, value_date: str | None, label: str, label_norm: str,
                        amount_cents: int, source: str = "pdf") -> int:
-    """Insère une transaction ; un reclassement manuel existant pour `tx_key` est ré-appliqué.
+    """Insère une transaction ; reclassement manuel et mois de prise en compte existants pour `tx_key` sont ré-appliqués.
 
     `section_id` None : opération d'une source externe (`source`), sans relevé."""
     row = conn.execute("SELECT category_id FROM manual_overrides WHERE tx_key = ?", (tx_key,)).fetchone()
     category_id, manual = (None, 0) if row is None else (row[0], 1)
+    month = conn.execute("SELECT month FROM month_overrides WHERE tx_key = ?", (tx_key,)).fetchone()
     cur = conn.execute(
         "INSERT INTO transactions(section_id, account_id, tx_key, op_date, value_date, label, label_norm, "
-        "amount_cents, category_id, manual, classified_by, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "amount_cents, category_id, manual, classified_by, source, moved_to) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (section_id, account_id, tx_key, op_date, value_date, label, label_norm, amount_cents,
-         category_id, manual, 'manual' if manual else None, source),
+         category_id, manual, 'manual' if manual else None, source, moved_date(op_date, month and month[0])),
     )
     return cur.lastrowid
 

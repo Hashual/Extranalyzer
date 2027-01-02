@@ -1,5 +1,7 @@
 // Petits utilitaires d'affichage partagés par les onglets.
 // Tout texte venant du serveur passe par textContent (les libellés viennent des relevés bancaires).
+import { icon } from "./icons.js";
+import { monthRange, shiftPeriod } from "./period.js";
 import { isMasked, MASK, signKind } from "./privacy.js";
 
 const EUR = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" });
@@ -178,6 +180,28 @@ export function promptDialog(message, { value = "", inputMode = null, confirmLab
   return openDialog({ message, input, confirmLabel });
 }
 
+const MONTH_SHIFT = 12;      // comme le serveur (app/store/repo.py, MAX_MONTH_SHIFT)
+
+/**
+ * Demande dans quel mois compter l'opération ; résout à « AAAA-MM », ou null si l'utilisateur annule. Le mois proposé
+ * est le plus proche de la date : on ouvre cette boîte pour en changer.
+ */
+function monthDialog(tx) {
+  const own = tx.op_date.slice(0, 7);
+  const around = (n) => shiftPeriod(monthRange(tx.op_date), n).from.slice(0, 7);
+  const select = el("select", { id: `dialog-${dialogCount + 1}-input`, autofocus: true });
+  for (let n = -MONTH_SHIFT; n <= MONTH_SHIFT; n++) {
+    const month = around(n);
+    select.append(el("option", { value: month, text: formatMonth(month) + (month === own ? " (mois du relevé)" : "") }));
+  }
+  select.value = tx.counted_month || around(Number(tx.op_date.slice(8)) > 15 ? 1 : -1);
+  return openDialog({
+    message: `Dans quel mois compter « ${shortLabel(tx.label)} » du ${formatDate(tx.op_date)} ?\n`
+      + "La date du relevé ne change pas.",
+    input: select, confirmLabel: "Valider",
+  });
+}
+
 /** Vrai si l'onglet `tabId` est activé (les liens vers un onglet désactivé sont masqués). */
 export function hasTab(ctx, tabId) {
   return ctx.enabledTabs.includes(tabId);
@@ -227,8 +251,38 @@ export function categorySelect(categories, selectedId, onChange, label = "Catég
   return select;
 }
 
-/** Tableau de transactions ; `reclass(tx, categoryId)` est appelé quand la catégorie change. */
-export function transactionsTable(rows, { categories, accounts, reclass }) {
+/**
+ * Commande « compter dans un autre mois » d'une opération : une icône, ou le mois choisi s'il diffère de celui de la
+ * date. La jambe miroir d'un virement interne suit l'autre : elle n'affiche que le mois.
+ */
+function monthControl(tx, countIn, error) {
+  const chosen = tx.counted_month ? `compté en ${formatMonth(tx.counted_month)}` : null;
+  if (tx.mirror) return chosen ? el("span", { className: "tag", text: chosen }) : null;
+  const button = el("button", {
+    type: "button", className: `link month-choice${chosen ? " tag" : ""}`, title: "Compter dans un autre mois",
+    on: { click: async () => {
+      const month = await monthDialog(tx);
+      if (month === null || month === (tx.counted_month || tx.op_date.slice(0, 7))) return;
+      button.disabled = true;
+      error.textContent = "";
+      try {
+        await countIn(tx, month === tx.op_date.slice(0, 7) ? null : month);
+      } catch (e) {
+        error.textContent = `Changement de mois impossible : ${e.message}`;
+      } finally {
+        button.disabled = false;
+      }
+    } },
+  }, chosen || icon("month"), visuallyHidden(chosen ? `, changer le mois de « ${tx.label} »`
+    : `Compter « ${tx.label} » dans un autre mois`));
+  return button;
+}
+
+/**
+ * Tableau de transactions ; `reclass(tx, categoryId)` est appelé quand la catégorie change, `countIn(tx, month)` quand
+ * l'opération doit compter dans un autre mois (« AAAA-MM », ou null pour revenir à celui de sa date).
+ */
+export function transactionsTable(rows, { categories, accounts, reclass, countIn }) {
   const accountLabel = new Map((accounts || []).map((a) => [a.id, `${a.label} ••${a.number_tail}`]));
   // Type de montant selon la catégorie (une sous-catégorie a le type de sa racine), sinon selon le signe.
   const kindOf = new Map(categories.flatMap((root) =>
@@ -263,8 +317,12 @@ export function transactionsTable(rows, { categories, accounts, reclass }) {
       labelCell.append(el("span", { className: "tag auto", text: `auto ${score(tx.confidence)}`,
                                     title: tx.suggestion_reason || "" }));
     }
-    body.append(el("tr", {},
-      el("td", { className: "date", text: formatDate(tx.op_date) }),
+    // À côté de la date tant que l'opération y compte ; le mois choisi se lit ensuite avec le libellé.
+    const dateCell = el("td", { className: "date", text: formatDate(tx.op_date) });
+    (tx.counted_month ? labelCell : dateCell).append(monthControl(tx, countIn, error) || "");
+    if (tx.elsewhere) labelCell.append(visuallyHidden(", hors des totaux de cette période"));
+    body.append(el("tr", { className: tx.elsewhere ? "elsewhere" : "" },
+      dateCell,
       labelCell,
       el("td", { className: "account", text: accountLabel.get(tx.account_id) || `#${tx.account_id}` }),
       el("td", { className: "num" }, amount(tx.amount, kindOf.get(tx.category_id) || signKind(tx.amount))),

@@ -56,10 +56,10 @@ def _next_month(d: date) -> date:
     return date(d.year + 1, 1, 1) if d.month == 12 else date(d.year, d.month + 1, 1)
 
 
-def _scope(p: Period, account_ids: list[int] | None) -> tuple[str, list]:
+def _scope(p: Period, account_ids: list[int] | None, real_dates: bool = False) -> tuple[str, list]:
     """`scope_clause`, lu par l'index des dates : le « + » écarte ceux de `mirror_of` (presque toujours NULL) et des
     comptes, que SQLite choisirait sinon ; il relirait tout l'historique pour une année, ou pour chaque mois couvert."""
-    where, params = scope_clause(p, account_ids, include_mirrors=True)
+    where, params = scope_clause(p, account_ids, include_mirrors=True, real_dates=real_dates)
     return f"{where.replace('t.account_id IN', '+t.account_id IN')} AND +t.mirror_of IS NULL", params
 
 
@@ -81,7 +81,7 @@ class Coverage:
                 "LIMIT 1", account_ids).fetchone())
 
         def edge(p: Period, order: str) -> date | None:
-            where, params = _scope(p, account_ids)
+            where, params = _scope(p, account_ids, real_dates=True)
             row = conn.execute(f"SELECT t.op_date FROM transactions t JOIN accounts a ON a.id = t.account_id "
                                f"WHERE {where} ORDER BY t.op_date {order} LIMIT 1", params).fetchone()
             return date.fromisoformat(row[0]) if row else None
@@ -114,7 +114,8 @@ class Coverage:
 # --- Lecture des opérations ---------------------------------------------------------------------------
 
 class Op(NamedTuple):
-    day: str
+    day: str                # jour où l'opération est comptée
+    paid: str               # date du relevé
     label: str              # libellé normalisé
     raw: str                # libellé de la banque
     category: int | None
@@ -133,9 +134,9 @@ class Op(NamedTuple):
 def _operations(conn, p: Period, account_ids) -> list[Op]:
     where, params = _scope(p, account_ids)
     return [Op._make(row) for row in conn.execute(
-        f"""SELECT t.op_date, t.label_norm, t.label, t.category_id, {_ROOT}, ({EFFECTIVE_KIND}), {_CENTS},
+        f"""SELECT t.budget_date, t.op_date, t.label_norm, t.label, t.category_id, {_ROOT}, ({EFFECTIVE_KIND}), {_CENTS},
                    t.amount_cents < 0, COALESCE(t.classified_by IN ('rule', 'model', 'pair'), 0)
-            {ANALYSIS_FROM} WHERE {where} ORDER BY t.op_date, t.id""", params)]
+            {ANALYSIS_FROM} WHERE {where} ORDER BY t.budget_date, t.id""", params)]
 
 
 def _grouped(conn, p: Period, account_ids) -> list[tuple]:
@@ -274,7 +275,7 @@ def _largest(variable: list[Op], names: dict[int, str]) -> dict | None:
     if op is None:
         return None
     name = merchant_name(op.label) or op.raw
-    return {"name": name, "search": _search(name, op.raw), "amount": op.cents, "date": op.day,
+    return {"name": name, "search": _search(name, op.raw), "amount": op.cents, "date": op.paid,
             "category": names.get(op.category)}
 
 
@@ -305,7 +306,7 @@ def _month_extremes(months: list[dict], p: Period) -> tuple[dict | None, dict | 
 
 def _no_spend(variable: list[Op], p: Period, gaps: list[str]) -> dict:
     """Jours sans dépense, hors prélèvements récurrents, et leur plus longue série (la première à longueur égale)."""
-    spent = {op.day for op in variable if op.debit}
+    spent = {op.paid for op in variable if op.debit}
     missing, days, quiet = set(gaps), 0, 0
     best: list[date] = []
     run: list[date] = []

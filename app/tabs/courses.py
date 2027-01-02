@@ -115,7 +115,7 @@ def _undetailed_cents(conn: sqlite3.Connection, s: Scope, p: Period, root: int) 
     """Débits nets du sous-arbre Courses sur le périmètre, sans ticket lu relié (positif = dépense)."""
     if s.account_ids is not None and not s.account_ids:
         return 0
-    where, params = scope_clause(p, s.account_ids)
+    where, params = scope_clause(p, s.account_ids, real_dates=True)
     return conn.execute(
         f"SELECT COALESCE(SUM({SIGNED_AMOUNT['expense']}), 0) FROM transactions t "
         f"JOIN accounts a ON a.id = t.account_id LEFT JOIN categories c ON c.id = t.category_id "
@@ -134,7 +134,7 @@ def _out_of_courses(conn: sqlite3.Connection, s: Scope, root: int) -> list[dict]
     """Tickets comptés dont le débit relié (dans les comptes du sélecteur) est classé hors Courses."""
     if s.account_ids is not None and not s.account_ids:
         return []
-    accounts, params = scope_clause(EVERYTHING, s.account_ids)
+    accounts, params = scope_clause(EVERYTHING, s.account_ids, real_dates=True)
     rows = conn.execute(
         f"SELECT r.id, t.label, c.name FROM receipts r JOIN transactions t ON t.tx_key = r.tx_key "
         f"JOIN accounts a ON a.id = t.account_id LEFT JOIN categories c ON c.id = t.category_id "

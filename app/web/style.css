@@ -1327,6 +1327,22 @@
     text-decoration: none;
   }
 
+  /* « Compter dans un autre mois » : une icône discrète, ou le mois choisi sous forme d'étiquette. */
+  .month-choice {
+    margin-inline-start: 0.4rem;
+    vertical-align: middle;
+
+    & .icon { display: block; inline-size: 1rem; block-size: 1rem; }
+
+    &.tag {
+      padding: 0 0.4rem;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      text-decoration: none;
+      white-space: nowrap;
+    }
+  }
+
   .small { font-size: var(--text-s); }
 
   /* --- Tableaux : chaque cadre est un conteneur, la mise en page suit sa largeur et non l'écran --- */
@@ -1362,6 +1378,9 @@
     & .label { overflow-wrap: anywhere; }
     & .date { white-space: nowrap; }
     & select { inline-size: 100%; min-inline-size: 10rem; }
+
+    /* Comptée dans un autre mois : listée à sa date, hors des sommes. */
+    & .elsewhere :is(.label, .amount) { color: var(--muted); font-weight: 400; }
   }
 
   .cell-error {
@@ -1444,7 +1463,7 @@
       gap: 0.75rem;
     }
 
-    & input { inline-size: 100%; }
+    & :is(input, select) { inline-size: 100%; }
   }
 
   .dialog-message {

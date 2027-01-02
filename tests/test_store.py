@@ -109,9 +109,16 @@ def test_connect_waits_on_busy_database(tmp_path):
     c.close()
 
 
+def _as_v16(schema: str) -> str:
+    """Schéma courant ramené à la version 16 (sans mois de prise en compte)."""
+    v16 = re.sub(r"-- v17 :.*?-- fin v17\n\n?", "", schema, flags=re.S).replace("user_version = 17", "user_version = 16")
+    assert "month_overrides" not in v16 and "user_version = 16" in v16
+    return v16
+
+
 def _as_v15(schema: str) -> str:
     """Schéma courant ramené à la version 15 (sans historique Kraken importé)."""
-    v15 = re.sub(r"-- v16 :.*?-- fin v16\n\n?", "", schema, flags=re.S).replace("user_version = 16", "user_version = 15")
+    v15 = re.sub(r"-- v16 :.*?-- fin v16\n\n?", "", _as_v16(schema), flags=re.S).replace("user_version = 16", "user_version = 15")
     assert "kraken_ledger" not in v15 and "user_version = 15" in v15
     return v15
 

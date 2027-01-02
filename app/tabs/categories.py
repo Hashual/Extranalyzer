@@ -23,7 +23,8 @@ from app.classify.categories import (CategoryConflict, CategoryNotFound, Usage, 
 from app.importer.amounts import from_cents
 from app.deps import get_conn
 from app.tabs._params import Scope, scope
-from app.tabs._transactions import ROW_FROM, ROW_SELECT, ReclassBody, set_category, row_to_dict
+from app.tabs._transactions import (ROW_FROM, ROW_SELECT, MonthBody, ReclassBody, listed_clause, row_to_dict,
+                                    set_category, set_month)
 from app.tabs.registry import Tab
 from app.web_json import to_jsonable
 
@@ -74,7 +75,7 @@ def _internal_transfers_by_month(conn: sqlite3.Connection, s: Scope) -> dict[str
         return {}
     where, params = scope_clause(s.period, s.account_ids)
     return dict(conn.execute(
-        f"SELECT substr(t.op_date, 1, 7), SUM({SIGNED_AMOUNT['savings']}) {ANALYSIS_FROM} "
+        f"SELECT substr(t.budget_date, 1, 7), SUM({SIGNED_AMOUNT['savings']}) {ANALYSIS_FROM} "
         f"WHERE {where} AND {PAIRED_UNCLASSIFIED} GROUP BY 1", params).fetchall())
 
 
@@ -136,14 +137,13 @@ def detail(category_id: int, conn: Conn, s: Annotated[Scope, Depends(scope)]):
         children = [{"id": cid, "name": n, "amount": amt}
                     for cid, n, amt in by_category(conn, s.period, s.account_ids, kind, "child", category_id)]
 
+    in_category, ids = " AND (t.category_id = ? OR c.parent_id = ?)", [category_id, category_id]
     where, params = scope_clause(s.period, s.account_ids)
-    where += " AND (t.category_id = ? OR c.parent_id = ?)"
-    params += [category_id, category_id]
     per_month = dict(conn.execute(
-        f"""SELECT substr(t.op_date, 1, 7), SUM({SIGNED_AMOUNT[kind]})
+        f"""SELECT substr(t.budget_date, 1, 7), SUM({SIGNED_AMOUNT[kind]})
             FROM transactions t JOIN accounts a ON a.id = t.account_id
             JOIN categories c ON c.id = t.category_id
-            WHERE {where} GROUP BY 1""", params).fetchall())
+            WHERE {where}{in_category} GROUP BY 1""", params + ids).fetchall())
     if category_id == _internal_transfers_host(conn):
         internal = _internal_transfers_by_month(conn, s)
         if internal:
@@ -151,9 +151,11 @@ def detail(category_id: int, conn: Conn, s: Annotated[Scope, Depends(scope)]):
             children.sort(key=lambda c: (-c["amount"], c["name"]))
             per_month = {m: per_month.get(m, 0) + internal.get(m, 0) for m in per_month.keys() | internal.keys()}
     monthly = [{"month": m, "amount": from_cents(per_month.get(m, 0))} for m in month_keys(s.period)]
-    transactions = conn.execute(f"{ROW_SELECT} WHERE {where} ORDER BY t.op_date DESC, t.id DESC LIMIT ?",
-                                params + [DETAIL_TX_LIMIT]).fetchall()
-    transactions_total = conn.execute(f"SELECT COUNT(*) {ROW_FROM} WHERE {where}", params).fetchone()[0]
+    where, params = listed_clause(s.period, s.account_ids)
+    transactions = conn.execute(f"{ROW_SELECT} WHERE {where}{in_category} ORDER BY t.op_date DESC, t.id DESC LIMIT ?",
+                                params + ids + [DETAIL_TX_LIMIT]).fetchall()
+    transactions_total = conn.execute(f"SELECT COUNT(*) {ROW_FROM} WHERE {where}{in_category}",
+                                      params + ids).fetchone()[0]
     return to_jsonable({
         "id": category_id, "name": name, "parent_id": parent_id, "kind": kind,
         "subcategories": conn.execute("SELECT COUNT(*) FROM categories WHERE parent_id = ?",
@@ -161,7 +163,7 @@ def detail(category_id: int, conn: Conn, s: Annotated[Scope, Depends(scope)]):
         "usage": _usage(usage(conn, category_id)),
         "amount": from_cents(sum(per_month.values())),
         "children": children, "monthly": monthly,
-        "transactions": [row_to_dict(r) for r in transactions],
+        "transactions": [row_to_dict(r, s.period) for r in transactions],
         "transactions_total": transactions_total,
     })
 
@@ -188,6 +190,11 @@ def remove_category(category_id: int, conn: Conn, move_to: int | None = None):
 @router.post("/transactions/{tx_id}/category")
 def post_category(tx_id: int, body: ReclassBody, conn: Conn):
     return to_jsonable(set_category(conn, tx_id, body.category_id))
+
+
+@router.post("/transactions/{tx_id}/month")
+def post_month(tx_id: int, body: MonthBody, conn: Conn):
+    return to_jsonable(set_month(conn, tx_id, body.month))
 
 
 TAB = Tab("categories", "Catégories", 20, router, group="operations")
