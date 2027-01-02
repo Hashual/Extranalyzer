@@ -7,14 +7,18 @@ from decimal import Decimal
 from importlib import resources
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.analytics import budget, flows, subscriptions, yearly
 from app.analytics.periods import Period
 from app.analytics.recurring import recurring
 from app.analytics.totals import ANALYSIS_FROM, by_category, data_range, monthly_series, scope_clause, totals
+from app.auth import hash_password
 from app.classify.pipeline import on_new_transactions, reclassify
+from app.config import Settings
 from app.importer.creditmutuel import CreditMutuelParser
 from app.importer.service import delete_document, import_pdf, reanalyse_all
+from app.main import create_app
 from app.store import repo
 from app.store.db import SCHEMA_VERSION, connect
 from app.tabs import epargne
@@ -303,3 +307,94 @@ def test_savings_flows_follow_the_chosen_month_but_not_the_holdings(conn, rent):
     flow = epargne.summary(conn, Scope(JANUARY, None, None))
     assert [(m["month"], m["net"]) for m in flow["monthly"]] == [("2027-01", "100.00")]
     assert epargne.summary(conn, Scope(DECEMBER, None, None))["total"]["net"] == "0.00"
+
+
+# --- Commande, listes et export ------------------------------------------------------------------------------
+
+PASSWORD, H = "mot-de-passe-test", {"X-Extranalyzer": "1"}
+DEC_Q = {"start": "2026-12-01", "end": "2026-12-31"}
+JAN_Q = {"start": "2027-01-01", "end": "2027-01-31"}
+
+
+@pytest.fixture
+def web(tmp_path):
+    """Deux loyers de 650 € en décembre (ids renvoyés), un achat à classer le 31."""
+    settings = Settings(data_dir=tmp_path / "data", password_hash=hash_password(PASSWORD), max_upload_mb=1)
+    client = TestClient(create_app(settings))
+    assert client.post("/api/login", json={"password": PASSWORD}, headers=H).status_code == 200
+    c = connect(settings.data_dir / "extranalyzer.db")
+    housing = c.execute("SELECT id FROM categories WHERE name = 'Logement'").fetchone()[0]
+    c.execute("INSERT INTO accounts(id, number, label, kind) VALUES (1, 'A1', 'Courant fictif', 'checking')")
+    rents = [tx(c, "2026-12-05", -65000), tx(c, "2026-12-30", -65000)]
+    c.execute("UPDATE transactions SET manual = 1, classified_by = 'manual', category_id = ?", (housing,))
+    unknown = tx(c, "2026-12-31", -2500, "CB INCONNU ZETA")
+    c.commit()
+    yield client, housing, rents, unknown
+    c.close()
+
+
+def _get(client, path, **params):
+    r = client.get(f"/api/tabs{path}", params=params)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _month(client, tx_id, month, tab="transactions"):
+    path = f"/api/tabs/{'transactions' if tab == 'transactions' else 'categories/transactions'}/{tx_id}/month"
+    return client.post(path, json={"month": month}, headers=H)
+
+
+@pytest.mark.parametrize("tab", ["transactions", "categories"])
+def test_the_operation_is_listed_in_both_months_and_counted_once(web, tab):
+    client, housing, (first, second), unknown = web
+    moved = _month(client, second, "2027-01", tab)
+    assert moved.status_code == 200
+    assert {k: moved.json()[k] for k in ("op_date", "counted_month")} == {"op_date": "2026-12-30", "counted_month": "2027-01"}
+
+    december = _get(client, "/transactions/list", **DEC_Q)
+    assert [(t["id"], t["counted_month"], t["elsewhere"]) for t in december["items"]] == [
+        (unknown, None, False), (second, "2027-01", True), (first, None, False)]
+    assert (december["total"], december["elsewhere"], december["debits"]) == (3, 1, "-675.00")
+    january = _get(client, "/transactions/list", **JAN_Q)
+    assert [(t["id"], t["op_date"], t["elsewhere"]) for t in january["items"]] == [(second, "2026-12-30", False)]
+    assert (january["elsewhere"], january["debits"]) == (0, "-650.00")
+    both = _get(client, "/transactions/list", start="2026-12-01", end="2027-01-31")
+    assert (both["total"], both["elsewhere"], both["debits"]) == (3, 0, "-1325.00")
+
+    for query, ids in ((DEC_Q, [second, first]), (JAN_Q, [second])):
+        detail = _get(client, f"/categories/{housing}", **query)
+        assert detail["amount"] == "650.00"
+        assert [t["id"] for t in detail["transactions"]] == ids and detail["transactions_total"] == len(ids)
+        assert _get(client, "/overview/summary", **query)["by_category"][0]["amount"] == "650.00"
+
+    assert _month(client, second, None, tab).json()["counted_month"] is None
+    assert _get(client, "/transactions/list", **DEC_Q)["debits"] == "-1325.00"
+    assert _get(client, "/transactions/list", **JAN_Q)["total"] == 0
+
+
+def test_refused_months_change_nothing(web):
+    client, _, (_, second), _ = web
+    assert _month(client, 999, "2027-01").status_code == 404
+    for month in ("2028-02", "2026-13", "demain", ""):
+        r = _month(client, second, month)
+        assert r.status_code == 422 and isinstance(r.json()["detail"], str)
+    assert client.post(f"/api/tabs/transactions/{second}/month", json={}, headers=H).status_code == 422
+    assert _get(client, "/transactions/list", **DEC_Q)["elsewhere"] == 0
+
+
+def test_the_export_says_where_each_operation_counts(web):
+    client, _, (_, second), _ = web
+    _month(client, second, "2027-01")
+    r = client.get("/api/tabs/transactions/export.csv", params={**DEC_Q, "sort": "date_asc"})
+    rows = [line.split(";") for line in r.text.lstrip("\ufeff").splitlines()]
+    assert rows[0][-1] == "Compté en"
+    assert [(row[0], row[-1]) for row in rows[1:]] == [
+        ("2026-12-05", "2026-12"), ("2026-12-30", "2027-01"), ("2026-12-31", "2026-12")]
+
+
+def test_operations_to_classify_stay_at_their_date(web):
+    """La pastille ouvre « À classer » sur toutes les dates connues : une opération reportée au-delà y reste visible."""
+    client, _, _, unknown = web
+    assert _month(client, unknown, "2027-01").status_code == 200
+    assert [g["count"] for g in _get(client, "/a_classer/list", **DEC_Q)["groups"]] == [1]
+    assert client.get("/api/meta").json()["data_range"] == {"min": "2026-12-05", "max": "2026-12-31"}

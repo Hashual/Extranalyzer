@@ -1,5 +1,5 @@
 // Onglet « Transactions » : tableau filtrable (texte ou montant, catégorie), triable et paginé, avec reclassement et
-// export CSV. Les filtres vivent dans les paramètres de l'onglet (hash de l'URL) : q, category, sort, page.
+// export CSV, et choix du mois où compter une opération. Les filtres vivent dans les paramètres de l'onglet (hash de l'URL) : q, category, sort, page.
 import { icon } from "../icons.js";
 import { isMasked } from "../privacy.js";
 import { amount, el, emptyNote, scopeParams, transactionsTable } from "../ui.js";
@@ -71,7 +71,9 @@ function summary(data, params, search) {
   return el("div", { className: "list-summary" },
     el("p", {}, el("strong", { text: `${data.total} opération${data.total > 1 ? "s" : ""}` }),
       Number(data.debits) ? amount(data.debits, kind(data.debit_kinds, "expense")) : null,
-      Number(data.credits) ? amount(data.credits, kind(data.credit_kinds, "income")) : null),
+      Number(data.credits) ? amount(data.credits, kind(data.credit_kinds, "income")) : null,
+      data.elsewhere ? el("span", { className: "muted", text: data.elsewhere > 1
+        ? `hors ${data.elsewhere} comptées dans un autre mois` : "hors 1 comptée dans un autre mois" }) : null),
     data.total ? el("a", { className: "button", href: exportUrl(),
       on: { click: (event) => { event.currentTarget.href = exportUrl(); } },
       attrs: { download: "" }, title: "Télécharger toute la liste filtrée pour un tableur" },
@@ -95,12 +97,16 @@ export async function render(container, ctx) {
     await ctx.api.post(`/tabs/transactions/${tx.id}/category`, { category_id: categoryId });
     await ctx.refresh();
   };
+  const countIn = async (tx, month) => {
+    await ctx.api.post(`/tabs/transactions/${tx.id}/month`, { month });
+    await ctx.refresh();
+  };
 
   container.replaceChildren(
     node,
     summary(data, params, search),
     data.items.length
-      ? transactionsTable(data.items, { categories: meta.categories, accounts: meta.accounts, reclass })
+      ? transactionsTable(data.items, { categories: meta.categories, accounts: meta.accounts, reclass, countIn })
       : emptyNote("Aucune opération ne correspond."),
     ...(data.pages > 1 ? [pager(data, apply)] : []));
 }

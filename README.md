@@ -27,6 +27,10 @@ under "Plus" (More). On a computer, the same menu is a sidebar.
 
 - **Hiding amounts**: the eye button masks everything at once; its menu chooses what to mask (spending, income,
   savings, balances). Masked amounts also disappear from charts, tooltips and screen reader labels.
+- **Counting an operation in another month**: a January rent paid on 30 December weighs on December by default. The
+  calendar button next to an operation (Transactions, Catégories) counts it in another month, up to 12 months before or
+  after. Budgets, charts and totals follow the chosen month; the statement date, balances, tax figures and payment
+  due dates do not change. The operation stays listed at its real date, greyed out and left out of the totals.
 - **Theme**: automatic (follows the device), light or dark, at the bottom of the menu.
 - **On the home screen**: "Add to Home Screen" in the phone's browser installs the application with its icon,
   in full screen. It still needs the VPN: nothing is stored offline on the phone. Browsers only offer a

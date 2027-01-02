@@ -158,11 +158,15 @@ async function detailPanel(ctx, categoryId, meta) {
     await ctx.api.post(`/tabs/categories/transactions/${tx.id}/category`, { category_id: newCategoryId });
     await ctx.refresh();
   };
+  const countIn = async (tx, month) => {
+    await ctx.api.post(`/tabs/categories/transactions/${tx.id}/month`, { month });
+    await ctx.refresh();
+  };
   const shown = data.transactions.length;
   const txSection = section(shown < data.transactions_total
     ? `Transactions (${shown} sur ${data.transactions_total}, les plus récentes)`
     : `Transactions (${shown})`,
-  shown ? transactionsTable(data.transactions, { categories: meta.categories, accounts: meta.accounts, reclass })
+  shown ? transactionsTable(data.transactions, { categories: meta.categories, accounts: meta.accounts, reclass, countIn })
     : emptyNote("Aucune transaction sur la période."));
   if (shown < data.transactions_total && hasTab(ctx, "transactions")) {
     txSection.append(el("button", {
